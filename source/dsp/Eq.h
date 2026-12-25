@@ -95,13 +95,15 @@ public:
             if (! active) return;                                   // bit-transparent when idle
             active = false;
         }
-        const auto c = designMatched (type, fs, f, total, qq);
+        const bool same = active && lastF <= f && lastF >= f && lastQ <= qq && lastQ >= qq && lastG <= total && lastG >= total; // nothing moved: keep the filter
+        const auto c = same ? lastC : designMatched (type, fs, f, total, qq); lastF = f; lastQ = qq; lastG = total; lastC = c;
         const int nf = route == 0 && R ? 2 : 1;
         if (! active && std::abs (total) >= 1.0e-6)
         {
             active = true;
             for (auto& b : flt) { b.reset(); b.snap (BiquadCoefs::identity()); }
         }
+        if (same && route == 0) { for (int i = 0; i < n; ++i) L[i] = flt[0].processStatic (L[i]); if (R) for (int i = 0; i < n; ++i) R[i] = flt[1].processStatic (R[i]); return; }
         for (int k = 0; k < nf; ++k) flt[k].glideTo (c, n);
         if (route == 0 || ! R)
         {
@@ -117,7 +119,7 @@ public:
     }
 private:
     double fs = 48000; EqBandParams want; EqType type = EqType::bell; int route = 0; bool first = true, active = false;
-    Glide freq, gain, q, depth; GlideBiquad flt[2]; Biquad det[2]; double env = 0, dynDb = 0;
+    Glide freq, gain, q, depth; GlideBiquad flt[2]; Biquad det[2]; double env = 0, dynDb = 0, lastF = -1, lastQ = -1, lastG = 0; BiquadCoefs lastC;
 };
 
 /** Click-free high-pass (12/24 dB/oct Butterworth) or low-pass (12 dB/oct). */
@@ -133,9 +135,16 @@ public:
         const double w0 = wet.get(), w1 = wet.next(), s0 = steep.get(), s1 = steep.next();
         if (w0 <= 0 && w1 <= 0) { running = false; return; }
         const double hz = std::exp (freq.next());
+        const bool still = running && lastHz <= hz && lastHz >= hz && w0 >= 1 && w1 >= 1 && s0 <= s1 && s0 >= s1; lastHz = hz;
+        if (still && (s0 <= 0 || s0 >= 1)) // settled: only the sections that are heard
+        {
+            for (int cc = 0; cc < nch; ++cc) { double* x = ch[cc]; auto& b = f[cc]; if (s0 <= 0) for (int i = 0; i < n; ++i) x[i] = b[0].processStatic (x[i]); else for (int i = 0; i < n; ++i) x[i] = b[2].processStatic (b[1].processStatic (x[i])); }
+            slept = true; return;
+        }
         BiquadCoefs c[3]; // [0] the 12 dB/oct Butterworth section, [1]+[2] the two 24 dB/oct sections
         const double Q[3] = { 0.70710678, 0.54119610, 1.30656296 };
         for (int k = 0; k < 3; ++k) c[k] = hp ? designMatchedHighPass (fs, hz, Q[k]) : designMatchedLowPass (fs, hz, Q[k]);
+        if (slept) { slept = false; for (auto& x : f) { if (s0 <= 0) { x[1].reset(); x[2].reset(); } else x[0].reset(); } } // the unheard sections restart; they fade in with the slope
         if (! running) { running = true; reset(); for (int k = 0; k < 3; ++k) for (auto& x : f) x[k].snap (c[k]); }
         for (int cc = 0; cc < nch; ++cc)
         {
@@ -151,6 +160,6 @@ public:
         }
     }
 private:
-    double fs = 48000; bool hp = true, first = true, running = false; Glide freq, wet, steep; GlideBiquad f[2][3];
+    double fs = 48000; bool hp = true, first = true, running = false, slept = false; double lastHz = -1; Glide freq, wet, steep; GlideBiquad f[2][3];
 };
 }

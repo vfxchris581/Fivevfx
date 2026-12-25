@@ -72,6 +72,12 @@ TEST (hundred_tracks_cpu)
     for (auto& b : s->buses) { b->strip.set (sp::compOn, 1); b->strip.set (sp::satOn, 1); }
     for (int h : { 0, 1 }) { MixEngine e (s); e.prepare (48000, h); e.playing = true; std::vector<float> L (512), R (512); double worst = 0, tot = 0; const int N = 280; for (int b = 0; b < N; ++b) { const auto t = std::chrono::steady_clock::now(); e.process (L.data(), R.data(), 512); const double d = std::chrono::duration<double> (std::chrono::steady_clock::now() - t).count() / (512 / 48000.0) * 100; tot += d; if (b > 5) worst = std::max (worst, d); } std::printf ("  100 tracks, 512 buffer, %d helper thread(s): average %.0f %%, worst block %.0f %% of real time\n", h, tot / N, worst); check (tot / N < 200, "100-track session measured", tot / N, "%"); }
 }
+TEST (helpers_wake_up)
+{
+    // one-job batches must not strand sleeping helpers: later big batches still get help
+    WorkerPool p (3); struct C { std::atomic<int> n { 0 }, other { 0 }; std::thread::id me; } c; c.me = std::this_thread::get_id(); auto fn = [] (void* x, int) { auto& q = *static_cast<C*> (x); ++q.n; if (std::this_thread::get_id() != q.me) ++q.other; const auto e = std::chrono::steady_clock::now() + std::chrono::microseconds (300); while (std::chrono::steady_clock::now() < e) {} };
+    std::this_thread::sleep_for (std::chrono::milliseconds (50)); for (int i = 0; i < 20; ++i) { p.run (fn, &c, 1); std::this_thread::sleep_for (std::chrono::milliseconds (2)); } c.n = 0; c.other = 0; for (int i = 0; i < 40; ++i) { p.run (fn, &c, 24); std::this_thread::sleep_for (std::chrono::milliseconds (2)); } check (c.n == 960, "every job runs exactly once", c.n); check (c.other > 100, "sleeping helpers take part after one-job batches", c.other);
+}
 TEST (audio_thread_never_allocates)
 {
     auto s = std::make_shared<Session>(); for (int i = 0; i < 12; ++i) { auto t = s->addTrack ("t", audio (noise (96000, 0.1, (uint64_t) i + 1))); t->bus = (BusKind) (i % 6); if (i) t->duckKey = s->tracks[0]->id; t->mix.set (mp::sendRev, -10); t->mix.set (mp::sendDly, -10); } MixEngine e (s); e.prepare (48000, 1); e.playing = true; std::vector<float> L (1024), R (1024); Rng r; for (int b = 0; b < 5; ++b) e.process (L.data(), R.data(), 512); int bad = 0;

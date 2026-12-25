@@ -19,8 +19,8 @@
 namespace fcm
 {
 /** Helper threads that share track processing with the audio thread. The audio thread never
-    takes a lock and never waits for a sleeping helper: it claims jobs itself and only spins
-    for jobs a helper has already started. */
+    takes a lock and never waits for a sleeping helper: it posts a semaphore, claims jobs itself
+    and only spins for jobs a helper has already started. */
 class WorkerPool
 {
 public:
@@ -31,7 +31,7 @@ private:
     void loop();
     std::vector<std::thread> threads; std::atomic<bool> quit { false };
     std::atomic<uint64_t> ticket { 0 };          // high 32 bits: generation, low 32: next job
-    std::atomic<int> total { 0 }, done { 0 }; std::atomic<void (*) (void*, int)> func { nullptr }; std::atomic<void*> context { nullptr };
+    std::atomic<int> total { 0 }, done { 0 }, sleepers { 0 }; struct Semaphore; std::unique_ptr<Semaphore> wake; std::atomic<void (*) (void*, int)> func { nullptr }; std::atomic<void*> context { nullptr };
 };
 
 struct MixTaps { std::vector<std::vector<float>>* busOut = nullptr; }; // interleaved stereo per bus, offline only

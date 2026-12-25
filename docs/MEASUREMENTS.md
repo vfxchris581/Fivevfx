@@ -114,8 +114,8 @@ Output of `fcm_dsp_tests` and `fcm_engine_tests` on a 2-core Linux cloud machine
   [PASS] 960 random settings on noise: no NaN/Inf                                            0 
   [PASS] ... and no runaway level (< 120)                                               49.507 dB
 == cpu
-  CPU per strip (% of one core @48k): mono EQ+comp 0.37, +saturation 1.11, stereo 1.97, stereo everything on 4.45
-  [PASS] worst-case strip is real-time                                                  4.4511 %
+  CPU per strip (% of one core @48k): mono EQ+comp 0.27, +saturation 1.00, stereo 1.83, stereo everything on 4.29
+  [PASS] worst-case strip is real-time                                                  4.2916 %
 == routing_null
   [PASS] export equals source at pan-law gain, latency compensated (< -130)            -144.04 dB
   [PASS] export length equals song length                                                48000 
@@ -140,10 +140,13 @@ Output of `fcm_dsp_tests` and `fcm_engine_tests` on a 2-core Linux cloud machine
 == stems
   [PASS] bus + effect stems sum to the mix (clean master) (< -110)                      -154.6 dB
 == hundred_tracks_cpu
-  100 tracks, 512 buffer, 0 helper thread(s): average 77 %, worst block 127 % of real time
-  [PASS] 100-track session measured                                                     76.716 %
-  100 tracks, 512 buffer, 1 helper thread(s): average 65 %, worst block 67 % of real time
-  [PASS] 100-track session measured                                                     64.794 %
+  100 tracks, 512 buffer, 0 helper thread(s): average 71 %, worst block 116 % of real time
+  [PASS] 100-track session measured                                                     71.176 %
+  100 tracks, 512 buffer, 1 helper thread(s): average 54 %, worst block 74 % of real time
+  [PASS] 100-track session measured                                                     54.342 %
+== helpers_wake_up
+  [PASS] every job runs exactly once                                                       960 
+  [PASS] sleeping helpers take part after one-job batches                                  959 
 == audio_thread_never_allocates
   [PASS] 400 callbacks with live edits, seeks and graph swaps: heap calls on the audio thread            0 
   [PASS] ... and all output finite                                                           0 

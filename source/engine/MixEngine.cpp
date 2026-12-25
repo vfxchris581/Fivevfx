@@ -1,6 +1,7 @@
 #include "MixEngine.h"
 #include <chrono>
 #if defined(__APPLE__)
+ #include <dispatch/dispatch.h>
  #include <pthread.h>
 #elif defined(_WIN32)
  #ifndef WIN32_LEAN_AND_MEAN
@@ -10,6 +11,7 @@
 #else
  #include <pthread.h>
  #include <sched.h>
+ #include <semaphore.h>
 #endif
 
 namespace fcm
@@ -25,8 +27,21 @@ static void raisePriority()
     sched_param p {}; p.sched_priority = 10; pthread_setschedparam (pthread_self(), SCHED_RR, &p); // silently stays normal without the privilege
 #endif
 }
-WorkerPool::WorkerPool (int n) { for (int i = 0; i < n; ++i) threads.emplace_back ([this] { raisePriority(); loop(); }); }
-WorkerPool::~WorkerPool() { quit = true; for (auto& t : threads) t.join(); }
+struct WorkerPool::Semaphore
+{
+#if defined(__APPLE__)
+    dispatch_semaphore_t s = dispatch_semaphore_create (0); ~Semaphore() { dispatch_release (s); }
+    void post() noexcept { dispatch_semaphore_signal (s); } void wait() noexcept { dispatch_semaphore_wait (s, DISPATCH_TIME_FOREVER); }
+#elif defined(_WIN32)
+    HANDLE s = CreateSemaphoreW (nullptr, 0, 1 << 20, nullptr); ~Semaphore() { CloseHandle (s); }
+    void post() noexcept { ReleaseSemaphore (s, 1, nullptr); } void wait() noexcept { WaitForSingleObject (s, INFINITE); }
+#else
+    sem_t s; Semaphore() { sem_init (&s, 0, 0); } ~Semaphore() { sem_destroy (&s); }
+    void post() noexcept { sem_post (&s); } void wait() noexcept { while (sem_wait (&s) != 0) {} }
+#endif
+};
+WorkerPool::WorkerPool (int n) : wake (std::make_unique<Semaphore>()) { for (int i = 0; i < n; ++i) threads.emplace_back ([this] { raisePriority(); loop(); }); }
+WorkerPool::~WorkerPool() { quit = true; for (size_t i = 0; i < threads.size(); ++i) wake->post(); for (auto& t : threads) t.join(); }
 
 // ticket = generation << 32 | next index. A claim is a CAS on the whole word, so a helper that
 // slept through a generation change can never run a job of the wrong batch.
@@ -37,6 +52,7 @@ void WorkerPool::run (void (*fn) (void*, int), void* ctx, int jobs) noexcept
     const uint64_t gen = (ticket.load() >> 32) + 1;
     total.store (0); func.store (fn); context.store (ctx); done.store (0);
     ticket.store (gen << 32); total.store (jobs);
+    const int up = std::max (0, std::min (sleepers.load(), jobs - 1)); if (up > 0) sleepers.fetch_sub (up); for (int k = 0; k < up; ++k) wake->post(); // non-blocking; helpers not needed now stay counted
     for (;;)
     {
         uint64_t t = ticket.load(); const int i = (int) (t & 0xffffffffu);
@@ -57,8 +73,13 @@ void WorkerPool::loop()
             if (ticket.compare_exchange_weak (t, t + 1)) { f (c, i); done.fetch_add (1, std::memory_order_release); }
             idle = 0;
         }
-        else if (++idle < 2000) std::this_thread::yield();
-        else std::this_thread::sleep_for (std::chrono::microseconds (idle < 20000 ? 200 : 5000)); // no syscall is ever needed from the audio thread to wake us
+        else if (++idle < 400) std::this_thread::yield();          // the second pass follows within microseconds
+        else
+        {
+            sleepers.fetch_add (1); const uint64_t t2 = ticket.load(); // re-check after announcing: a batch posted in between is not missed
+            if ((int) (t2 & 0xffffffffu) < total.load() || quit.load()) { idle = 0; continue; }   // may leave one spare wake-up behind, which is harmless
+            wake->wait(); idle = 0;
+        }
     }
 }
 
