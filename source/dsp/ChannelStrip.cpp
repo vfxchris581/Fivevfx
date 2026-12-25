@@ -14,7 +14,7 @@ void ChannelStrip::prepare (double sampleRate, int channels, bool oversample)
 }
 void ChannelStrip::reset() noexcept
 {
-    hp.reset(); lpf.reset(); gate.reset(); for (auto& b : bands) b.reset(); duck.reset(); comp.reset(); mb.reset(); de.reset(); tr.reset(); color.reset(); img.reset(); msAcc = 0;
+    hp.reset(); lpf.reset(); gate.reset(); for (auto& b : bands) b.reset(); duck.reset(); comp.reset(); mb.reset(); de.reset(); tr.reset(); color.reset(); img.reset(); msAcc = 0; silent = 0; asleep = false;
 }
 void ChannelStrip::snapAll() noexcept
 {
@@ -54,6 +54,15 @@ void ChannelStrip::process (double* L, double* R, int n, const double* keyL, con
 {
     if (! have || p.version() != seen) pull (p);
     if (nch == 1) R = nullptr;
+    // Sleep: after a second of digital silence and a fully decayed output nothing can come out.
+    bool zero = true; for (int i = 0; i < n && zero; ++i) zero = ! (L[i] < 0 || L[i] > 0) && (! R || ! (R[i] < 0 || R[i] > 0));
+    silent = zero ? silent + n : 0;
+    if (zero && asleep)
+    {
+        if (m) { msAcc = 0; m->outMs.store (0.0f, std::memory_order_relaxed); for (auto* a : { &m->compGr, &m->gateGr, &m->deGr, &m->duckGr, &m->clipGr, &m->mbGr[0], &m->mbGr[1], &m->mbGr[2] }) a->store (0.0f, std::memory_order_relaxed); }
+        return;
+    }
+    asleep = false;
     float pin = 0, pl = 0, pr = 0, cg = 0, gg = 0, dg = 0, dk = 0, mg[3] { 0, 0, 0 }, cl = 0;
     const double msC = msCoef (150, fs);
     for (int o = 0; o < n; o += kCtl)
@@ -82,6 +91,7 @@ void ChannelStrip::process (double* L, double* R, int n, const double* keyL, con
             for (int b = 0; b < 3; ++b) mg[b] = std::max (mg[b], (float) mb.gainReductionDb (b));
         }
     }
+    if (silent > (int64_t) fs && pl < 1.0e-9f && pr < 1.0e-9f) asleep = true;
     if (m)
     {
         atomicMax (m->inPeak, pin); atomicMax (m->outPeakL, pl); atomicMax (m->outPeakR, nch == 1 ? pl : pr);

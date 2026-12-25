@@ -1,0 +1,98 @@
+// FIVE CLICK MIX — session model: tracks, automatically created buses, effects, master.
+// Edited on the message thread; the audio engine only sees ParamSets (atomics) and an
+// immutable graph that is swapped in without locks.
+#pragma once
+#include "../dsp/ChannelStrip.h"
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace fcm
+{
+struct TrackAnalysis;
+
+enum class Role { kick, snare, tom, hihat, overhead, room, percussion, drumLoop, bass, rhythmGuitar, leadGuitar, acousticGuitar, keys, synth, strings, leadVocal, backingVocal, fx, other, count };
+const char* roleName (Role r) noexcept;
+const char* roleId (Role r) noexcept;
+Role roleFromId (const std::string& id) noexcept;
+
+enum class BusKind { drums, bass, guitars, keys, vocals, other, count };
+const char* busName (BusKind b) noexcept;
+BusKind busForRole (Role r) noexcept;
+
+/** Decoded audio at session rate, 32-bit float. Either owned in RAM or a view of a
+    memory-mapped cache file (kept alive by holder) so 100-track sessions fit in memory. */
+struct AudioData
+{
+    int channels = 0; int64_t length = 0; double sampleRate = 48000;
+    const float* ch[2] { nullptr, nullptr };
+    std::vector<float> ram[2];
+    std::shared_ptr<void> holder;
+    static std::shared_ptr<AudioData> fromBuffers (std::vector<float> l, std::vector<float> r, double fs);
+};
+
+struct Channel
+{
+    explicit Channel (int i, std::string n) : id (i), name (std::move (n)), strip (sp::layout()), mix (mp::layout()) {}
+    virtual ~Channel() = default;
+    int id; std::string name;
+    ParamSet strip, mix;
+    StripMeters meters;
+    std::atomic<float> postPeakL { 0 }, postPeakR { 0 }, postMsL { 0 }, postMsR { 0 };
+};
+
+struct Track : Channel
+{
+    using Channel::Channel;
+    std::shared_ptr<const AudioData> audio; std::string file; int64_t offset = 0;
+    Role role = Role::other; bool roleByUser = false; float roleConfidence = 0; std::string roleReason;
+    float priority = 3;      // 1..5, user-adjustable instrument priority
+    bool locked = false;     // the automatic mixer leaves locked tracks alone
+    BusKind bus = BusKind::other;
+    int duckKey = 0;         // id of the track keying this track's ducker, 0 = none
+    std::shared_ptr<const TrackAnalysis> analysis;
+};
+
+struct Bus : Channel { Bus (int i, BusKind k) : Channel (i, busName (k)), kind (k) {} BusKind kind; int duckKeyBus = -1; bool used = false; };
+
+struct Session
+{
+    Session();
+    double sampleRate = 48000, bpm = 0; std::string title = "Untitled";
+    std::vector<std::shared_ptr<Track>> tracks;
+    std::vector<std::shared_ptr<Bus>> buses;             // one per BusKind, always present; "used" shows them
+    std::shared_ptr<Channel> reverbReturn, delayReturn, master;
+    ParamSet reverb { rp::layout() }, delay { dp::layout() }, limiter { lp::layout() };
+    int nextId = 100;
+
+    std::shared_ptr<Track> addTrack (std::string name, std::shared_ptr<const AudioData> a);
+    std::shared_ptr<Track> find (int id) const;
+    int64_t length() const;
+    void updateBusUse();
+};
+
+/** Complete copy of every mix decision: undo/redo, A/B and "revert to my mix". */
+struct MixSnapshot
+{
+    struct T { int id; Role role; bool byUser; BusKind bus; int key; float prio; bool locked; std::vector<float> strip, mix; };
+    std::string label; std::vector<T> tracks; std::vector<std::vector<float>> busStrip, busMix; std::vector<int> busKey;
+    std::vector<float> rev, dly, lim, mStrip, mMix, rrStrip, rrMix, drStrip, drMix;
+    static MixSnapshot take (const Session&, std::string label);
+    void apply (Session&) const;
+    bool operator== (const MixSnapshot& o) const;
+};
+
+class UndoHistory
+{
+public:
+    /** Call BEFORE a change. */
+    void push (const Session& s, std::string label);
+    bool undo (Session& s); bool redo (Session& s);
+    bool canUndo() const { return ! past.empty(); } bool canRedo() const { return ! future.empty(); }
+    std::string undoLabel() const { return past.empty() ? "" : past.back().label; }
+    void clear() { past.clear(); future.clear(); }
+private:
+    std::vector<MixSnapshot> past, future;
+};
+}

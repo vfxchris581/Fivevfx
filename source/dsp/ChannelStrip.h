@@ -29,6 +29,6 @@ private:
     void snapAll() noexcept;
     double fs = 48000; int nch = 2; uint32_t seen = 0; bool have = false, duckOn = false;
     Glide in, out; CutFilter hp, lpf; Gate gate; EqBand bands[kEqBands], duck; Compressor comp; MultibandComp mb; DeEsser de; TransientDesigner tr; ColorStage color; Imager img;
-    double msAcc = 0;
+    double msAcc = 0; int64_t silent = 0; bool asleep = false;
 };
 }
