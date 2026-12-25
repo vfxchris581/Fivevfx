@@ -46,6 +46,7 @@ struct Track : Channel
 {
     using Channel::Channel;
     std::shared_ptr<const AudioData> audio; std::string file; int64_t offset = 0;
+    int input = 0; std::string liveId, liveName;  // > 0: stereo pair of a connected DAW track; audio then holds what was heard during Analyze
     Role role = Role::other; bool roleByUser = false; float roleConfidence = 0; std::string roleReason;
     float priority = 3;      // 1..5, user-adjustable instrument priority
     bool locked = false;     // the automatic mixer leaves locked tracks alone

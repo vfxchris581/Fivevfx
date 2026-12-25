@@ -2,28 +2,37 @@
 
 namespace fcm::plug
 {
-MixProcessor::MixProcessor() : AudioProcessor (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo(), true).withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+/** VST3 offers 31 extra stereo inputs for live tracks. Audio Unit hosts would show them as 31 side-chains without being able to route them, so the AU stays plain stereo. */
+juce::AudioProcessor::BusesProperties MixProcessor::buses()
 {
+    auto b = BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo(), true).withOutput ("Output", juce::AudioChannelSet::stereo(), true);
+    if (juce::PluginHostType::getPluginLoadedAs() != wrapperType_AudioUnit) for (int i = 1; i <= app::kLivePairs; ++i) b = b.withInput ("Track " + juce::String (i), juce::AudioChannelSet::stereo(), true); return b;
+}
+MixProcessor::MixProcessor() : AudioProcessor (buses())
+{
+    controller.daw = bridge.get();
     addParameter (bypass = new juce::AudioParameterBool ({ "bypass", 1 }, "Bypass", false)); addParameter (output = new juce::AudioParameterFloat ({ "output", 1 }, "Mix Output", juce::NormalisableRange<float> (-60, 12, 0.1f), 0, juce::AudioParameterFloatAttributes().withLabel ("dB")));
     controller.onStateChanged = [this] { updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true)); }; // the DAW then knows its project needs saving
 }
 MixProcessor::~MixProcessor() { controller.onStateChanged = nullptr; }
-bool MixProcessor::isBusesLayoutSupported (const BusesLayout& l) const { const auto o = l.getMainOutputChannelSet(); return o == l.getMainInputChannelSet() && (o == juce::AudioChannelSet::mono() || o == juce::AudioChannelSet::stereo()); }
+bool MixProcessor::isBusesLayoutSupported (const BusesLayout& l) const { for (int i = 1; i < l.inputBuses.size(); ++i) if (! l.inputBuses[i].isDisabled() && l.inputBuses[i] != juce::AudioChannelSet::stereo()) return false; const auto o = l.getMainOutputChannelSet(); return o == l.getMainInputChannelSet() && (o == juce::AudioChannelSet::mono() || o == juce::AudioChannelSet::stereo()); }
 void MixProcessor::prepareToPlay (double rate, int block)
 {
-    fs = rate; L.assign ((size_t) juce::jmax (block, 4096), 0.0f); R = L; controller.hostPrepare (rate); const int lat = MixEngine::latencyAt (rate); setLatencySamples (lat); for (auto& d : dry) { d.prepare (lat + 1); d.setDelay (lat); d.clear(); } gain = dbToGain (output->get()); wet = bypass->get() ? 0 : 1;
+    fs = rate; L.assign ((size_t) juce::jmax (block, 4096), 0.0f); R = L; controller.hostPrepare (rate); const int lat = MixEngine::latencyAt (rate); setLatencySamples (lat); for (auto* q : { dry, raw }) for (int c = 0; c < 2; ++c) { q[c].prepare (lat + 1); q[c].setDelay (lat); q[c].clear(); } gain = dbToGain (output->get()); wet = bypass->get() ? 0 : 1;
 }
 void MixProcessor::process (juce::AudioBuffer<float>& b, bool bypassed)
 {
-    juce::ScopedNoDenormals nd; const int total = b.getNumSamples(), ch = juce::jmin (2, b.getNumChannels()); if (ch < 1 || L.empty()) return;
+    juce::ScopedNoDenormals nd; const int total = b.getNumSamples(), ch = juce::jmin (2, getMainBusNumOutputChannels(), b.getNumChannels()); if (ch < 1 || L.empty()) return;
     // an offline bounce started while the project is still loading waits for the tracks instead of rendering silence
     if (isNonRealtime() && ! juce::MessageManager::existsAndIsCurrentThread()) for (int i = 0; i < 1200 && controller.hostStateLoading(); ++i) juce::Thread::sleep (50);
     bool playing = false, has = false; double sec = 0; if (auto* ph = getPlayHead()) if (const auto p = ph->getPosition()) { playing = p->getIsPlaying() || p->getIsRecording(); if (const auto t = p->getTimeInSamples()) { sec = (double) *t / fs; has = true; } else if (const auto s = p->getTimeInSeconds()) { sec = *s; has = true; } }
+    const float* live[64] {}; bool any = false; if (controller.hasLiveInputs.load()) for (int i = 1; i < juce::jmin (32, getBusCount (true)); ++i) if (const auto* q = getBus (true, i); q->isEnabled()) { const int at = getChannelIndexInProcessBlockBuffer (true, i, 0); if (at + 1 < b.getNumChannels()) { live[2 * i] = b.getReadPointer (at); live[2 * i + 1] = b.getReadPointer (at + 1); any = true; } }
     const double tg = dbToGain (output->get()), tw = bypassed || bypass->get() ? 0 : 1, ag = 1 - std::exp (-1 / (0.01 * fs));
     for (int o = 0; o < total;)
     {
-        const int n = juce::jmin (total - o, (int) L.size(), 4096); controller.hostProcess (L.data(), R.data(), n, playing, has, sec + o / fs); float* x = b.getWritePointer (0, o); float* y = ch > 1 ? b.getWritePointer (1, o) : nullptr;
-        for (int i = 0; i < n; ++i) { gain += ag * (tg - gain); wet += ag * (tw - wet); const float g = (float) (gain * wet); if (y) { x[i] = (float) dry[0].process (x[i]) + g * L[(size_t) i]; y[i] = (float) dry[1].process (y[i]) + g * R[(size_t) i]; } else x[i] = (float) dry[0].process (x[i]) + g * 0.5f * (L[(size_t) i] + R[(size_t) i]); }
+        const int n = juce::jmin (total - o, (int) L.size(), 4096); const float* now[64]; for (int c = 0; c < 64; ++c) now[c] = live[c] ? live[c] + o : nullptr; controller.hostProcess (L.data(), R.data(), n, playing, has, sec + o / fs, any ? now : nullptr); float* x = b.getWritePointer (0, o); float* y = ch > 1 ? b.getWritePointer (1, o) : nullptr;
+        for (int i = 0; i < n; ++i) { gain += ag * (tg - gain); wet += ag * (tw - wet); const float g = (float) (gain * wet); double ul = 0, ur = 0; if (any) { for (int c = 2; c < 64; c += 2) if (now[c]) { ul += now[c][i]; ur += now[c + 1][i]; } } ul = raw[0].process (ul) * (1 - wet); ur = raw[1].process (ur) * (1 - wet); // bypass lets you compare with the unmixed tracks
+            if (y) { x[i] = (float) (dry[0].process (x[i]) + ul) + g * L[(size_t) i]; y[i] = (float) (dry[1].process (y[i]) + ur) + g * R[(size_t) i]; } else x[i] = (float) dry[0].process (x[i]) + g * 0.5f * (L[(size_t) i] + R[(size_t) i]); }
         o += n;
     }
 }

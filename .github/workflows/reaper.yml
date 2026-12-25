@@ -1,0 +1,36 @@
+name: Real REAPER test
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'source/**', 'tests/reaper/**', '.github/workflows/reaper.yml', 'CMakeLists.txt' ]
+  workflow_dispatch:
+concurrency: { group: 'reaper-${{ github.ref }}', cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  reaper:
+    name: REAPER on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build ccache xvfb pulseaudio pulseaudio-utils python3-numpy libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libgl1-mesa-dev libgtk-3-0t64 imagemagick x11-apps
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ccache, key: 'ccache-${{ github.sha }}', restore-keys: ccache- }
+      - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFCM_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache && cmake --build build --target FiveClickMixPlugin_VST3 FiveClickMixStrip_VST3 --parallel
+      - name: Get REAPER (evaluation copy, used only for this test)
+        run: |
+          F=$(curl -sSf https://www.reaper.fm/download.php | grep -oE 'files/[0-9.x]+/reaper[0-9]+_linux_x86_64.tar.xz' | head -1); echo "$F"; curl -sSfL "https://www.reaper.fm/$F" | tar xJ -C "$HOME"; ls "$HOME/reaper_linux_x86_64"
+      - name: Run
+        run: |
+          export FCM_DIR=$PWD/reaper-test; mkdir -p "$FCM_DIR" ~/.vst3 ~/.config/REAPER/Scripts; python3 tests/reaper/make_song.py "$FCM_DIR"
+          cp -r build/FiveClickMixPlugin_artefacts/Release/VST3/*.vst3 build/FiveClickMixStrip_artefacts/Release/VST3/*.vst3 ~/.vst3/; cp tests/reaper/__startup.lua ~/.config/REAPER/Scripts/
+          printf '[REAPER]\nlinux_audio_mode=2\nlinux_audio_srate=48000\nlinux_audio_bsize=512\nsplash=0\nverchk=0\nloadlastproj=0\nrenderclosewhendone=1\nautoclosetrackwnds=1\n' > ~/.config/REAPER/reaper.ini
+          pulseaudio --start --exit-idle-time=-1; pactl load-module module-null-sink sink_name=null rate=48000; pactl set-default-sink null
+          Xvfb :99 -screen 0 1600x1000x24 & export DISPLAY=:99; sleep 2
+          "$HOME/reaper_linux_x86_64/REAPER/reaper" -nosplash -new > reaper.log 2>&1 &
+          for i in $(seq 1 420); do [ -f "$FCM_DIR/done" ] && break; [ $((i % 40)) = 10 ] && import -window root "$FCM_DIR/screen-$i.png" || true; sleep 2; done
+          import -window root "$FCM_DIR/screen-end.png" || true; cat "$FCM_DIR/result.txt" || true; tail -20 reaper.log; cat ~/.config/REAPER/reaper-vstplugins*.ini | grep -i five || true
+          grep -q "ALL PASSED" "$FCM_DIR/result.txt" && python3 tests/reaper/verify.py "$FCM_DIR"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: { name: reaper-test, path: 'reaper-test/*' }

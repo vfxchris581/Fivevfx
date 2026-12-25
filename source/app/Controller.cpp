@@ -15,16 +15,16 @@ Controller::Controller (Mode m) : Thread ("FiveClickMix steps"), mode (m)
 {
     clearAudioCache(); installSession (std::make_shared<Session>()); if (mode == Mode::device) { const auto err = devices.initialiseWithDefaultDevices (0, 2); juce::ignoreUnused (err); devices.addAudioCallback (this); deviceOpen = true; } startTimerHz (30);
 }
-Controller::~Controller() { cancelled = true; stopTimer(); if (deviceOpen) devices.removeAudioCallback (this); stopThread (20000); toucher.reset(); { const juce::SpinLock::ScopedLockType l (audioLock); std::swap (engine, dying); } dying.reset(); session.reset(); prefetch.clear(); }
+Controller::~Controller() { cancelled = true; daw = nullptr; stopTimer(); if (deviceOpen) devices.removeAudioCallback (this); stopThread (20000); toucher.reset(); std::unique_ptr<LiveCapture> oldCapture; { const juce::SpinLock::ScopedLockType l (audioLock); std::swap (engine, dying); std::swap (capture, oldCapture); } dying.reset(); session.reset(); prefetch.clear(); }
 int Controller::helpers() const { return juce::jlimit (0, hosted() ? 3 : 7, juce::SystemStats::getNumPhysicalCpus() - 1); }
 
 void Controller::installSession (std::shared_ptr<Session> s)
 {
     // the new engine is complete before the audio thread can see it; the callback only ever tries the lock
-    toucher.reset(); auto e = std::make_unique<MixEngine> (s); e->prepare (s->sampleRate, helpers()); { const juce::SpinLock::ScopedLockType l (audioLock); std::swap (engine, e); std::swap (session, s); inCount = 0; nextSeconds = -1; } e.reset();
+    parked.clear(); parkedSteps = 0; toucher.reset(); auto e = std::make_unique<MixEngine> (s); e->prepare (s->sampleRate, helpers()); { const juce::SpinLock::ScopedLockType l (audioLock); std::swap (engine, e); std::swap (session, s); inCount = 0; nextSeconds = -1; } e.reset();
     { const juce::ScopedLock l (prefetchLock); prefetch.clear(); for (auto& t : session->tracks) prefetch.push_back (t->audio); } toucher = std::make_unique<PageToucher> (*engine, prefetch, prefetchLock); undo.clear(); selectedId = session->tracks.empty() ? -1 : session->tracks.front()->id;
 }
-void Controller::structureChanged() { session->updateBusUse(); { const juce::ScopedLock l (prefetchLock); prefetch.clear(); for (auto& t : session->tracks) prefetch.push_back (t->audio); } engine->rebuild(); dirty = true; sendChangeMessage(); }
+void Controller::structureChanged() { hasLiveInputs = hasLive(); session->updateBusUse(); { const juce::ScopedLock l (prefetchLock); prefetch.clear(); for (auto& t : session->tracks) prefetch.push_back (t->audio); } engine->rebuild(); dirty = true; sendChangeMessage(); }
 void Controller::timerCallback() { if (engine) engine->collect(); if (hosted()) serviceHost(); }
 
 // ------------------------------------------------------------------ audio device
@@ -36,11 +36,11 @@ void Controller::audioDeviceIOCallbackWithContext (const float* const*, int, flo
 }
 /** One block at outRate. Same rate as the session: straight from the engine. Otherwise a windowed-sinc
     converter is used for monitoring (exports are never resampled this way). */
-void Controller::render (float* L, float* R, int n, double outRate, bool external, double songSeconds) noexcept
+void Controller::render (float* L, float* R, int n, double outRate, bool external, double songSeconds, const float* const* live) noexcept
 {
     const juce::SpinLock::ScopedTryLockType l (audioLock); if (! l.isLocked() || ! engine || outRate <= 0) { std::fill (L, L + n, 0.0f); std::fill (R, R + n, 0.0f); return; }
     const double sr = engine->session->sampleRate, ratio = sr / outRate;
-    if (std::abs (ratio - 1) < 1e-6) { if (external) engine->processAt (L, R, n, (int64_t) std::llround (songSeconds * sr)); else engine->process (L, R, n); }
+    if (std::abs (ratio - 1) < 1e-6) { if (external) engine->processAt (L, R, n, (int64_t) std::llround (songSeconds * sr), live); else engine->process (L, R, n, live); }
     else
     {
         const int need = (int) std::ceil (n * ratio) + 4; if (need > (int) inL.size() - 8) { std::fill (L, L + n, 0.0f); std::fill (R, R + n, 0.0f); return; }
@@ -53,22 +53,23 @@ void Controller::render (float* L, float* R, int n, double outRate, bool externa
 
 // ------------------------------------------------------------------ running inside a DAW
 void Controller::hostPrepare (double rate) { for (auto* v : { &inL, &inR }) v->assign (65536, 0.0f); inCount = 0; irL.reset(); irR.reset(); nextSeconds = -1; hostRate = rate; if (juce::MessageManager::existsAndIsCurrentThread()) serviceHost(); }
-void Controller::hostProcess (float* L, float* R, int n, bool playing, bool hasPos, double seconds) noexcept
+void Controller::hostProcess (float* L, float* R, int n, bool playing, bool hasPos, double seconds, const float* const* live) noexcept
 {
     const bool was = hostPlaying.exchange (playing); hostSeconds = seconds; const bool follow = playing && hasPos; if (was && ! playing) { const juce::SpinLock::ScopedTryLockType l (audioLock); if (l.isLocked() && engine) engine->playing = false; }
-    render (L, R, n, hostRate.load(), follow, seconds - startSeconds.load());
+    render (L, R, n, hostRate.load(), follow, seconds - startSeconds.load(), live);
+    if (follow && live) { const juce::SpinLock::ScopedTryLockType l (audioLock); if (l.isLocked() && capture) capture->push (live, 0, n, (int64_t) std::llround (seconds * hostRate.load())); }
 }
 void Controller::setHostState (const juce::String& s) { const juce::ScopedLock l (stateLock); pendingState = s; ticks = 0; }
 juce::String Controller::hostState() { if (juce::MessageManager::existsAndIsCurrentThread() && ! busy() && ! hostStateLoading()) { cachedStamp = stateStamp(); auto t = sessionToText (*session, app, report, {}); const juce::ScopedLock l (stateLock); cachedState = t; return t; } const juce::ScopedLock l (stateLock); return pendingState.isNotEmpty() ? pendingState : cachedState; } // while loading or mixing: the last settled mix
 juce::uint64 Controller::stateStamp() const
 {
     juce::uint64 h = (juce::uint64) session->tracks.size(); auto m = [&h] (juce::uint64 v) { h = h * 1099511628211ull + v; }; auto c = [&m] (const Channel& x) { m (x.strip.version()); m (x.mix.version()); }; m ((juce::uint64) (juce::pointer_sized_int) session.get());
-    for (auto& t : session->tracks) { c (*t); m ((juce::uint64) t->id); m ((juce::uint64) t->role * 64 + (juce::uint64) t->bus); m ((juce::uint64) (t->priority * 10) + (t->locked ? 1000u : 0u)); m ((juce::uint64) juce::String (t->name).hashCode64()); } for (auto& b : session->buses) c (*b); c (*session->master); c (*session->reverbReturn); c (*session->delayReturn); m (session->reverb.version()); m (session->delay.version()); m (session->limiter.version()); m ((juce::uint64) app.direction); m ((juce::uint64) (app.targetLufs * -10)); m ((juce::uint64) app.stepsDone); m ((juce::uint64) (juce::int64) (app.hostStart * 1000)); return h;
+    for (auto& t : session->tracks) { c (*t); m ((juce::uint64) t->id); m ((juce::uint64) t->input); m ((juce::uint64) t->role * 64 + (juce::uint64) t->bus); m ((juce::uint64) (t->priority * 10) + (t->locked ? 1000u : 0u)); m ((juce::uint64) juce::String (t->name).hashCode64()); } for (auto& b : session->buses) c (*b); c (*session->master); c (*session->reverbReturn); c (*session->delayReturn); m (session->reverb.version()); m (session->delay.version()); m (session->limiter.version()); m ((juce::uint64) app.direction); m ((juce::uint64) (app.targetLufs * -10)); m ((juce::uint64) app.stepsDone); m ((juce::uint64) (juce::int64) (app.hostStart * 1000)); return h;
 }
 /** Message thread, 30 Hz: loads a state handed over by the host, matches its sample rate, keeps the saved copy fresh. */
 void Controller::serviceHost()
 {
-    ++ticks; if (busy()) return; const double rate = hostRate.load(); juce::String todo; { const juce::ScopedLock l (stateLock); todo = pendingState; }
+    ++ticks; if (capture) { serviceListening(); return; } if (busy()) return; const double rate = hostRate.load(); juce::String todo; { const juce::ScopedLock l (stateLock); todo = pendingState; }
     if (todo.isEmpty() && rate > 0 && std::abs (session->sampleRate - rate) > 0.5) { if (session->tracks.empty()) { auto s = std::make_shared<Session>(); s->sampleRate = rate; installSession (s); sendChangeMessage(); } else { todo = hostState(); const juce::ScopedLock l (stateLock); pendingState = todo; ticks = 0; } }
     if (todo.isNotEmpty())
     {
@@ -77,7 +78,45 @@ void Controller::serviceHost()
             [this, L] { installSession (L->session); app = L->app; startSeconds = app.hostStart; report = L->report; structureChanged(); dirty = false; if (! L->missing.isEmpty() && onMessage) onMessage ("Missing audio files", "These tracks are silent until their files are back in place:\n" + L->missing.joinIntoString ("\n")); } });
         stateJob = true; return;
     }
+    serviceDaw(); if (busy()) return;
     if (ticks % 15 == 0) if (const auto h = stateStamp(); h != cachedStamp) { const bool first = cachedStamp == 0; hostState(); if (! first && onStateChanged) onStateChanged(); }
+}
+/** Keeps the session's live tracks equal to the DAW's routing. A track that disappears is parked, so re-connecting it (or undo in the DAW) brings its mix settings back. */
+void Controller::syncLive (const std::vector<LiveSource>& src)
+{
+    bool changed = false; auto& ts = session->tracks; for (size_t i = 0; i < ts.size();) { auto t = ts[i]; if (t->input > 0 && std::none_of (src.begin(), src.end(), [&] (auto& s) { return s.id == t->liveId; })) { parked[t->liveId] = t; ts.erase (ts.begin() + (std::ptrdiff_t) i); changed = true; } else ++i; } // ducker links to it stay and work again when it returns
+    for (auto& s : src)
+    {
+        std::shared_ptr<Track> t; for (auto& x : ts) if (x->liveId == s.id && x->input > 0) t = x;
+        if (! t) { changed = true; if (auto p = parked.find (s.id); p != parked.end()) { t = p->second; parked.erase (p); if (session->find (t->id)) t->id = session->nextId++; ts.push_back (t); if (parkedSteps > app.stepsDone) app.stepsDone = parkedSteps; } else { t = session->addTrack (s.name, nullptr); t->liveId = s.id; t->liveName = s.name; bool named = false; const auto r = roleFromName (s.name, named); if (named) AutoMixer::assignRole (*t, r, false); } }
+        if (t->input != s.pair) { t->input = s.pair; changed = true; } if (t->liveName != s.name) { if (t->name == t->liveName) t->name = s.name; t->liveName = s.name; changed = true; }
+    }
+    if (! changed) return; undo.clear(); if (! src.empty()) { app.stepsDone = juce::jmax (1, app.stepsDone); if (session->title == "Untitled") session->title = "Connected tracks"; } if (ts.empty()) { parkedSteps = juce::jmax (parkedSteps, app.stepsDone); app.stepsDone = 0; } else parkedSteps = 0; if (! channel (selectedId)) selectedId = ts.empty() ? -1 : ts.front()->id; structureChanged();
+}
+void Controller::serviceDaw()
+{
+    if (daw == nullptr || ! daw->available() || hostRate.load() <= 0) return; juce::String msg; if (wantConnect) { wantConnect = false; msg = daw->connect (directionId (app.direction)); } if (wantDisconnect) { wantDisconnect = false; msg = daw->disconnect(); } if (msg.isNotEmpty() && onMessage) onMessage ("FIVE CLICK MIX", msg);
+    if (ticks % 10 == 0)
+    {
+        if (const auto d = daw->handoverDirection(); d.isNotEmpty()) { app.direction = directionFromId (d.toStdString()); app.targetLufs = directionLoudness (app.direction); sendChangeMessage(); } syncLive (daw->sources());
+        const auto c = daw->takeCommand(); if (c == "connect") wantConnect = true; else if (c == "disconnect") wantDisconnect = true; else if (c == "run") runAllRemaining(); else if (c == "analyze") run (sAnalyse); else if (c == "build") run (sBuild); else if (c == "mix") run (sMix); else if (c == "finalize") run (sFinalise);
+        daw->publish (juce::String (session->tracks.size()) + " tracks, step " + juce::String (app.stepsDone) + (busy() ? ", working" : ", ready"));
+    }
+}
+// ------------------------------------------------------------------ listening to live tracks
+void Controller::beginListening()
+{
+    std::vector<int> p; for (auto& t : session->tracks) if (t->input > 0) p.push_back (t->input); auto c = std::make_unique<LiveCapture> (p, hostRate.load()); cancelled = false; sawPlay = false; listenTicks = 0; { const juce::SpinLock::ScopedLockType l (audioLock); capture = std::move (c); if (engine) engine->playing = false; } if (daw && daw->available()) daw->play(); report_ (0, "Listening..."); sendChangeMessage();
+}
+void Controller::serviceListening()
+{
+    ++listenTicks; const double sec = (double) capture->recorded() / juce::jmax (1.0, hostRate.load()), len = daw && daw->available() ? daw->songLength() : 0; sawPlay = sawPlay || (hostPlaying.load() && sec > 0); const bool playing = hostPlaying.load();
+    report_ (len > 0 ? juce::jlimit (0.0, 1.0, sec / len) : 0.0, ! sawPlay && listenTicks > 45 ? juce::String ("Press play in your DAW") : "Listening " + juce::String ((int) sec / 60) + ":" + juce::String ((int) sec % 60).paddedLeft ('0', 2) + " - stop playback to finish early");
+    const bool stop = cancelled.load() || capture->failed() || capture->jumped() || (sawPlay && ! playing) || (len > 0 && sec >= len); if (! stop) return;
+    if (daw && daw->available()) daw->stop(); std::unique_ptr<LiveCapture> c; { const juce::SpinLock::ScopedLockType l (audioLock); std::swap (c, capture); }
+    auto give = [this] (const juce::String& title, const juce::String& m) { chainTo = jumpTo = -1; { const juce::ScopedLock l (textLock); statusText = title; } prog = 0; if (m.isNotEmpty() && onMessage) onMessage ("FIVE CLICK MIX", m); sendChangeMessage(); };
+    if (cancelled) { give ("Cancelled - nothing was changed", {}); return; } if (c->failed()) { give ("Listening failed", "The song could not be recorded for analysis: the disk was too slow or full."); return; } if (sec < 3) { give ("Not enough heard", "Only " + juce::String (sec, 1) + " seconds were heard. Let the song play, ideally from start to end."); return; }
+    const auto pos = c->startPos() - (int64_t) std::llround (startSeconds.load() * hostRate.load()); auto audio = c->finish(); size_t i = 0; for (auto& t : session->tracks) if (t->input > 0 && i < audio.size()) { t->audio = audio[i++]; t->analysis = nullptr; t->offset = juce::jmax<int64_t> (0, pos); } structureChanged(); heardNow = true; runOne (sAnalyse);
 }
 void Controller::togglePlay() { if (session->tracks.empty() || (hosted() && hostPlaying.load())) return; engine->playing = ! engine->playing.load(); }
 
@@ -114,7 +153,7 @@ void Controller::importFiles (const juce::Array<juce::File>& files)
 /** Runs a step; if earlier steps have not been done yet they run first. */
 void Controller::run (Step s)
 {
-    if (busy() || session->tracks.empty() || s == sImport) return; bool analysed = true; for (auto& t : session->tracks) if (t->audio && ! t->analysis) analysed = false;
+    if (busy() || session->tracks.empty() || s == sImport) return; bool analysed = true; for (auto& t : session->tracks) if ((t->audio || t->input > 0) && ! t->analysis) analysed = false;
     const int first = juce::jmin ((int) s, juce::jmax (1, app.stepsDone)); chainTo = first < s ? (int) s : -1;
     // a reopened session only needs its measurements back: finished steps, and your edits to them, stay
     if (! analysed && first > sAnalyse) { jumpTo = first; runOne (sAnalyse); } else runOne ((Step) first);
@@ -123,6 +162,7 @@ void Controller::runAllRemaining() { if (busy() || session->tracks.empty()) retu
 
 void Controller::runOne (Step s)
 {
+    if (s == sAnalyse && ! heardNow && hasLive()) { beginListening(); return; } heardNow = false; // connected tracks are heard first, then analysed
     auto rep = std::make_shared<MixReport> (report); auto p = [this] (double v, const std::string& w) { return report_ (v, juce::String::fromUTF8 (w.c_str())); }; static const char* names[] = { "Import", "Analyze", "Build strips", "Automatic mix", "Finalize" }; const juce::String label = names[s];
     restorePoint = std::make_shared<MixSnapshot> (MixSnapshot::take (*session, label.toStdString())); const auto before = restorePoint; const auto d = app.direction; const double lufs = app.targetLufs; auto ses = session;
     start (label, { [ses, s, rep, p, d, lufs, this]() -> juce::String { bool ok = true; if (s == sAnalyse) ok = AutoMixer::analyse (*ses, *rep, p); else if (s == sBuild) ok = AutoMixer::buildStrips (*ses, d, *rep, p); else if (s == sMix) ok = AutoMixer::mix (*ses, d, *rep, p); else if (s == sFinalise) ok = AutoMixer::finalise (*ses, d, lufs, *rep, p); if (! ok) cancelled = true; return {}; },

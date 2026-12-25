@@ -141,14 +141,21 @@ void MixGraph::applyOut (Node& nd, int n, double gl, double gr) noexcept
 void MixGraph::trackJob (int j) noexcept
 {
     auto& t = *tracks[(size_t) order[pass][(size_t) j]]; const int n = curN; const auto* a = t.t->audio.get(); const int64_t p = curPos - t.t->offset;
-    const bool jump = prevPlay != curPlay || (curPlay && prevEnd != curPos); const int64_t po = prevEnd - t.t->offset;
+    // a connected DAW track is heard live; its captured copy only plays for the plug-in's own preview and for exports
+    const bool isLive = t.t->input > 0, filePlay = curPlay && ! (isLive && curExt), fileBefore = isLive ? t.prevFile : prevPlay; t.prevFile = filePlay;
+    const bool jump = fileBefore != filePlay || (filePlay && prevEnd != curPos); const int64_t po = prevEnd - t.t->offset;
     for (int c = 0; c < t.chans; ++c)
     {
         double* d = c ? t.r.data() : t.l.data(); const float* s = a ? a->ch[c] : nullptr;
         auto at = [&] (int64_t q) { return q >= 0 && q < a->length ? (double) s[q] : 0.0; };
-        if (! s || (! curPlay && ! jump) || (! jump && (p + n <= 0 || p >= a->length))) std::fill (d, d + n, 0.0);
+        if (! s || (! filePlay && ! jump) || (! jump && (p + n <= 0 || p >= a->length))) std::fill (d, d + n, 0.0);
         else if (! jump) for (int i = 0; i < n; ++i) d[i] = at (p + i);
-        else for (int i = 0; i < n; ++i) { const double x = 0.5 - 0.5 * std::cos (kPi * (i + 0.5) / n); d[i] = (curPlay ? x * at (p + i) : 0.0) + (prevPlay ? (1 - x) * at (po + i) : 0.0); } // start, stop, seek and loop crossfade
+        else for (int i = 0; i < n; ++i) { const double x = 0.5 - 0.5 * std::cos (kPi * (i + 0.5) / n); d[i] = (filePlay ? x * at (p + i) : 0.0) + (fileBefore ? (1 - x) * at (po + i) : 0.0); } // start, stop, seek and loop crossfade
+    }
+    if (isLive)
+    {
+        const double to = liveIn && ! filePlay ? 1.0 : 0.0, from = t.live; t.live = to;
+        if (liveIn && (to > 0 || from > 0)) for (int c = 0; c < t.chans; ++c) if (const float* s = liveIn[t.t->input * 2 + c]) { double* d = c ? t.r.data() : t.l.data(); for (int i = 0; i < n; ++i) { const double x = s[liveOff + i]; if (std::isfinite (x)) d[i] += x * (from + (to - from) * (i + 1) / n); } }
     }
     const double *kl = nullptr, *kr = nullptr; if (t.key >= 0) { auto& k = *tracks[(size_t) t.key]; kl = k.l.data(); kr = k.chans == 2 ? k.r.data() : nullptr; }
     t.dsp.process (t.l.data(), t.r.data(), n, kl, kr, t.c->strip, &t.c->meters);
@@ -218,7 +225,7 @@ void MixEngine::prepare (double sampleRate, int helpers) { fs = sampleRate; pool
 void MixEngine::rebuild() { auto* g = new MixGraph (*session, fs); g->keep = session; delete pending.exchange (g); }
 void MixEngine::collect() { delete retired.exchange (nullptr); }
 
-void MixEngine::run (float* L, float* R, int n, bool external, int64_t songPos) noexcept
+void MixEngine::run (float* L, float* R, int n, bool external, int64_t songPos, const float* const* live) noexcept
 {
     ScopedNoDenormals nd; const auto t0 = std::chrono::steady_clock::now();
     if (retired.load() == nullptr) if (auto* g = pending.exchange (nullptr)) { retired.store (current); current = g; } // old graph is freed by collect()
@@ -226,13 +233,14 @@ void MixEngine::run (float* L, float* R, int n, bool external, int64_t songPos) 
     if (resetMeters.exchange (false)) { current->loudness.requestReset(); current->masterMeters.requestHoldReset(); }
     const int64_t sk = seekTo.exchange (-1); if (sk >= 0) pos = sk; if (external) pos = songPos;
     // stopped and fully decayed (longer than the longest echo): nothing can sound, so use no CPU
+    if (live) for (int c = 2; c < 64 && quiet > 0; ++c) if (const float* s = live[c]) for (int i = 0; i < n; ++i) if (std::abs (s[i]) > 1.0e-6f) { quiet = 0; break; }
     if (external || playing.load()) quiet = 0; else if (quiet > (int64_t) (4 * fs)) { std::fill (L, L + n, 0.0f); std::fill (R, R + n, 0.0f); position.store (pos); cpu.store (cpu.load() * 0.9f); return; }
     double l[MixGraph::kBlock], r[MixGraph::kBlock];
     for (int o = 0; o < n; )
     {
         const bool play = external || playing.load(); int k = std::min (MixGraph::kBlock, n - o); const int64_t le = loopEnd.load(), ls = loopStart.load();
         if (play && ! external && ls >= 0 && le > ls && pos < le) k = (int) std::min<int64_t> (k, le - pos);
-        current->process (pos, play, l, r, k, pool.get());
+        current->setLive (live, o, external); current->process (pos, play, l, r, k, pool.get()); current->setLive (nullptr, 0, false);
         for (int i = 0; i < k; ++i) { L[o + i] = (float) l[i]; R[o + i] = (float) r[i]; }
         for (int i = 0; i < k; ++i) quiet = play || std::abs (l[i]) > 1.0e-6 || std::abs (r[i]) > 1.0e-6 ? 0 : quiet + 1;
         if (play) pos += k;

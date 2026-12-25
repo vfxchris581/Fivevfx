@@ -14,6 +14,9 @@ double probeSampleRate (const juce::File& f);
 bool isAudioFile (const juce::File& f);
 /** Removes cache files left behind by a crash. Live ones delete themselves; other instances are not disturbed. */
 void clearAudioCache();
+juce::File newCacheFile();
+/** Maps raw float cache files (right may be none = mono). The result deletes them when released. */
+std::shared_ptr<AudioData> mapCache (const juce::File& left, const juce::File& right, int64_t length, double rate);
 
 enum class ExportFormat { wav16, wav24, wav32f, aiff24, flac24 };
 struct ExportSettings { ExportFormat format = ExportFormat::wav24; double sampleRate = 0; };        // 0 = session rate

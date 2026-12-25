@@ -1,6 +1,7 @@
 // FIVE CLICK MIX — application state: session, engine, audio device, undo, background steps
 #pragma once
 #include "../shared/AudioIO.h"
+#include "DawLink.h"
 #include "../ui/StripEditor.h"
 
 namespace fcm::app
@@ -17,7 +18,7 @@ public:
 
     // ---- the five steps (asynchronous; onDone runs on the message thread) ----
     void importFiles (const juce::Array<juce::File>& f); void run (Step s); void runAllRemaining(); void exportMix (const juce::File& f, ExportSettings e, bool stems); void cancel() { cancelled = true; }
-    bool busy() const { return working.load(); } double progress() const { return prog.load(); } juce::String status() const { const juce::ScopedLock l (textLock); return statusText; }
+    bool busy() const { return working.load() || capture != nullptr; } double progress() const { return prog.load(); } juce::String status() const { const juce::ScopedLock l (textLock); return statusText; }
     std::function<void (juce::String title, juce::String message)> onMessage;
 
     // ---- session ----
@@ -27,10 +28,13 @@ public:
     static juce::Array<juce::File> expand (const juce::StringArray& paths); bool idle() const { return ! busy() && chainTo < 0 && jumpTo < 0; }
     // ---- plug-in hosting ----
     const Mode mode; bool hosted() const { return mode == Mode::hosted; }
-    void hostPrepare (double rate); void hostProcess (float* L, float* R, int n, bool hostPlaying, bool hasPosition, double hostSeconds) noexcept; std::atomic<bool> hostPlaying { false }; std::atomic<double> hostSeconds { 0 };
+    void hostPrepare (double rate); void hostProcess (float* L, float* R, int n, bool hostPlaying, bool hasPosition, double hostSeconds, const float* const* live = nullptr) noexcept;
+    // ---- live DAW tracks ----
+    DawLink* daw = nullptr; std::atomic<bool> hasLiveInputs { false }; bool canConnect() const { return daw && daw->available(); } bool hasLive() const { for (auto& t : session->tracks) if (t->input > 0) return true; return false; } bool listening() const { return capture != nullptr; } void requestConnect() { wantConnect = true; } void requestDisconnect() { wantDisconnect = true; } void syncLive (const std::vector<LiveSource>& s); std::atomic<bool> hostPlaying { false }; std::atomic<double> hostSeconds { 0 };
     juce::String hostState(); void setHostState (const juce::String& s); bool hostStateLoading() const { const juce::ScopedLock l (stateLock); return pendingState.isNotEmpty(); } std::function<void()> onStateChanged; void setHostStart (double seconds) { app.hostStart = seconds; startSeconds = seconds; dirty = true; }
 private:
-    void render (float* L, float* R, int n, double outRate, bool external, double songSeconds) noexcept; void serviceHost(); juce::uint64 stateStamp() const; std::atomic<double> hostRate { 0 }, startSeconds { 0 }; mutable juce::CriticalSection stateLock; juce::String pendingState, cachedState; juce::uint64 cachedStamp = 0; int ticks = 0; juce::SpinLock audioLock; double nextSeconds = -1; int64_t clock = 0; int jumpTo = -1; bool stateJob = false; std::unique_ptr<MixEngine> dying;
+    void beginListening(); void serviceListening(); void serviceDaw(); bool wantConnect = false, wantDisconnect = false, heardNow = false, sawPlay = false; int listenTicks = 0; std::unique_ptr<LiveCapture> capture; std::map<std::string, std::shared_ptr<Track>> parked; int parkedSteps = 0;
+    void render (float* L, float* R, int n, double outRate, bool external, double songSeconds, const float* const* live = nullptr) noexcept; void serviceHost(); juce::uint64 stateStamp() const; std::atomic<double> hostRate { 0 }, startSeconds { 0 }; mutable juce::CriticalSection stateLock; juce::String pendingState, cachedState; juce::uint64 cachedStamp = 0; int ticks = 0; juce::SpinLock audioLock; double nextSeconds = -1; int64_t clock = 0; int jumpTo = -1; bool stateJob = false; std::unique_ptr<MixEngine> dying;
     struct Job { std::function<juce::String()> work; std::function<void()> done; }; void start (juce::String what, Job j); void run() override; void runOne (Step); void timerCallback() override; bool report_ (double p, const juce::String& s);
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const* out, int nOut, int n, const juce::AudioIODeviceCallbackContext&) override; void audioDeviceAboutToStart (juce::AudioIODevice*) override; void audioDeviceStopped() override {}
     void installSession (std::shared_ptr<Session>); int helpers() const;

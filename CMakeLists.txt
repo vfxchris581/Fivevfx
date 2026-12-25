@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Oldest supported macOS (ignored elsewhere)")
-project(FiveClickMix VERSION 0.2.0 LANGUAGES C CXX)
+project(FiveClickMix VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,7 +60,7 @@ if(FCM_BUILD_APPS)
         JUCE_MODAL_LOOPS_PERMITTED=0 FCM_VERSION="${PROJECT_VERSION}")
     set(FCM_JUCE_LIBS juce::juce_audio_utils juce::juce_audio_formats)
     set(FCM_UI source/shared/AudioIO.cpp source/ui/Theme.cpp source/ui/StripEditor.cpp)
-    set(FCM_APP source/app/Controller.cpp source/app/MixerView.cpp source/app/TrackView.cpp source/app/MainView.cpp)
+    set(FCM_APP source/app/LiveCapture.cpp source/app/Controller.cpp source/app/MixerView.cpp source/app/TrackView.cpp source/app/MainView.cpp)
 
     juce_add_gui_app(FiveClickMix PRODUCT_NAME "FIVE CLICK MIX" COMPANY_NAME "VFX Audio" BUNDLE_ID com.vfxaudio.fiveclickmix
         VERSION ${PROJECT_VERSION} DOCUMENT_EXTENSIONS fcmix HARDENED_RUNTIME_ENABLED TRUE)
@@ -84,7 +84,8 @@ if(FCM_BUILD_APPS)
     juce_add_plugin(FiveClickMixPlugin PRODUCT_NAME "FIVE CLICK MIX" COMPANY_NAME "VFX Audio" BUNDLE_ID com.vfxaudio.fiveclickmixplugin
         VERSION ${PROJECT_VERSION} PLUGIN_MANUFACTURER_CODE Vfxa PLUGIN_CODE Fcmx FORMATS ${FCM_FORMATS}
         VST3_CATEGORIES Fx Mastering AU_MAIN_TYPE kAudioUnitType_Effect COPY_PLUGIN_AFTER_BUILD FALSE)
-    target_sources(FiveClickMixPlugin PRIVATE source/plugin/MixEntry.cpp source/plugin/MixProcessor.cpp ${FCM_APP} ${FCM_UI})
+    target_include_directories(FiveClickMixPlugin PRIVATE ${JUCE_SOURCE_DIR}/modules/juce_audio_processors/format_types/VST3_SDK)
+    target_sources(FiveClickMixPlugin PRIVATE source/plugin/ReaperBridge.cpp source/plugin/MixEntry.cpp source/plugin/MixProcessor.cpp ${FCM_APP} ${FCM_UI})
     target_compile_definitions(FiveClickMixPlugin PUBLIC ${FCM_DEFS} JUCE_VST3_CAN_REPLACE_VST2=0)
     target_link_libraries(FiveClickMixPlugin PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
 
