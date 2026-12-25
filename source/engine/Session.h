@@ -87,7 +87,8 @@ class UndoHistory
 {
 public:
     /** Call BEFORE a change. */
-    void push (const Session& s, std::string label);
+    void push (const Session& s, std::string label) { push (MixSnapshot::take (s, std::move (label))); }
+    void push (MixSnapshot before) { past.push_back (std::move (before)); future.clear(); if (past.size() > 100) past.erase (past.begin()); }
     bool undo (Session& s); bool redo (Session& s);
     bool canUndo() const { return ! past.empty(); } bool canRedo() const { return ! future.empty(); }
     std::string undoLabel() const { return past.empty() ? "" : past.back().label; }

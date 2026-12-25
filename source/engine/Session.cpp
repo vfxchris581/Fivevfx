@@ -67,7 +67,6 @@ bool MixSnapshot::operator== (const MixSnapshot& o) const
     for (size_t i = 0; i < tracks.size(); ++i) { auto &a = tracks[i], &b = o.tracks[i]; if (a.id != b.id || a.role != b.role || a.bus != b.bus || a.key != b.key || a.prio < b.prio || a.prio > b.prio || a.locked != b.locked || a.strip != b.strip || a.mix != b.mix) return false; }
     return busStrip == o.busStrip && busMix == o.busMix && busKey == o.busKey && rev == o.rev && dly == o.dly && lim == o.lim && mStrip == o.mStrip && mMix == o.mMix && rrStrip == o.rrStrip && rrMix == o.rrMix && drStrip == o.drStrip && drMix == o.drMix;
 }
-void UndoHistory::push (const Session& s, std::string label) { past.push_back (MixSnapshot::take (s, std::move (label))); future.clear(); if (past.size() > 100) past.erase (past.begin()); }
 bool UndoHistory::undo (Session& s) { if (past.empty()) return false; auto p = past.back(); past.pop_back(); future.push_back (MixSnapshot::take (s, p.label)); p.apply (s); return true; }
 bool UndoHistory::redo (Session& s) { if (future.empty()) return false; auto f = future.back(); future.pop_back(); past.push_back (MixSnapshot::take (s, f.label)); f.apply (s); return true; }
 }

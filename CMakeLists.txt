@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Oldest supported macOS (ignored elsewhere)")
 project(FiveClickMix VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -37,4 +38,40 @@ if(FCM_BUILD_TESTS)
     add_executable(fcm_mix_tests tests/MixTests.cpp)
     target_link_libraries(fcm_mix_tests PRIVATE fcm_core)
     add_test(NAME mix COMMAND fcm_mix_tests)
+endif()
+
+# ---------------------------------------------------------------------------------------
+# JUCE: standalone application, VST3 / AU plug-ins, headless checks
+# ---------------------------------------------------------------------------------------
+option(FCM_BUILD_APPS "Build the application and plug-ins (needs JUCE)" ON)
+set(FCM_JUCE_PATH "" CACHE PATH "Local JUCE checkout (otherwise JUCE 8.0.9 is downloaded)")
+if(FCM_BUILD_APPS)
+    if(FCM_JUCE_PATH)
+        add_subdirectory(${FCM_JUCE_PATH} ${CMAKE_BINARY_DIR}/JUCE EXCLUDE_FROM_ALL)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.9 GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(JUCE)
+    endif()
+    set(FCM_DEFS JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_REPORT_APP_USAGE=0 JUCE_USE_MP3AUDIOFORMAT=1
+        JUCE_MODAL_LOOPS_PERMITTED=0 FCM_VERSION="${PROJECT_VERSION}")
+    set(FCM_JUCE_LIBS juce::juce_audio_utils juce::juce_audio_formats)
+    set(FCM_UI source/shared/AudioIO.cpp source/ui/Theme.cpp source/ui/StripEditor.cpp)
+    set(FCM_APP source/app/Controller.cpp source/app/MixerView.cpp source/app/TrackView.cpp source/app/MainView.cpp)
+
+    juce_add_gui_app(FiveClickMix PRODUCT_NAME "FIVE CLICK MIX" COMPANY_NAME "VFX Audio" BUNDLE_ID com.vfxaudio.fiveclickmix
+        VERSION ${PROJECT_VERSION} DOCUMENT_EXTENSIONS fcmix HARDENED_RUNTIME_ENABLED TRUE)
+    target_sources(FiveClickMix PRIVATE source/app/Main.cpp ${FCM_APP} ${FCM_UI})
+    target_compile_definitions(FiveClickMix PRIVATE ${FCM_DEFS})
+    target_link_libraries(FiveClickMix PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
+
+    option(FCM_BUILD_APP_CHECK "Build the headless application check" ON)
+    if(FCM_BUILD_TESTS AND FCM_BUILD_APP_CHECK)
+        juce_add_console_app(FcmAppCheck PRODUCT_NAME "FcmAppCheck")
+        target_sources(FcmAppCheck PRIVATE tests/AppCheck.cpp ${FCM_APP} ${FCM_UI})
+        target_include_directories(FcmAppCheck PRIVATE tests)
+        target_compile_definitions(FcmAppCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1
+            JUCE_MODAL_LOOPS_PERMITTED=1 FCM_VERSION="${PROJECT_VERSION}")
+        target_link_libraries(FcmAppCheck PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
+    endif()
 endif()

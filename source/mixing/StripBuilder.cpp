@@ -33,12 +33,13 @@ const Cp kCp[] = { { Role::kick, 4, 18, 90, 4, 4, false }, { Role::snare, 4, 12,
 StripMeasure measureStrip (const AudioData& a, const TrackAnalysis& t, const ParamSet& p)
 {
     ScopedNoDenormals nd; StripMeasure m; const double fs = a.sampleRate; const int64_t s0 = t.bestStart, len = std::min<int64_t> (t.bestLength > 0 ? t.bestLength : a.length, a.length - s0); if (len < 2048) return m;
-    ChannelStrip st; st.prepare (fs, a.channels); st.snap (p); const int lat = st.latency(); StripMeters mt; std::vector<float> o[2]; for (int c = 0; c < a.channels; ++c) o[c].reserve ((size_t) len); double l[256], r[256]; std::vector<double> gr;
+    ChannelStrip st; st.prepare (fs, a.channels); st.snap (p); const int lat = st.latency(); StripMeters mt; std::vector<float> o[2]; for (int c = 0; c < a.channels; ++c) o[c].reserve ((size_t) len); double l[256], r[256]; std::vector<std::pair<double, double>> lv; double top = 0;
     for (int64_t i = 0; i < len + lat; i += 256)
     {
         const int n = (int) std::min<int64_t> (256, len + lat - i); double pk = 0; for (int k = 0; k < n; ++k) { const int64_t q = s0 + i + k; const bool in = q < s0 + len; l[k] = in ? a.ch[0][q] : 0; r[k] = in && a.channels > 1 ? a.ch[1][q] : 0; pk = std::max (pk, std::abs (l[k])); }
-        st.process (l, r, n, nullptr, nullptr, p, &mt); if (pk > 1e-3) gr.push_back (mt.compGr.load()); for (int k = 0; k < n; ++k) if (i + k >= lat) { o[0].push_back ((float) l[k]); if (a.channels > 1) o[1].push_back ((float) r[k]); }
+        st.process (l, r, n, nullptr, nullptr, p, &mt); lv.push_back ({ pk, mt.compGr.load() }); top = std::max (top, pk); for (int k = 0; k < n; ++k) if (i + k >= lat) { o[0].push_back ((float) l[k]); if (a.channels > 1) o[1].push_back ((float) r[k]); }
     }
+    std::vector<double> gr; for (auto& q : lv) if (q.first > 0.12 * top) gr.push_back (q.second); // judge the playing, not the pauses
     if (! gr.empty()) { const size_t k = (size_t) (0.9 * (double) (gr.size() - 1)); std::nth_element (gr.begin(), gr.begin() + (std::ptrdiff_t) k, gr.end()); m.grP90 = gr[k]; }
     const auto an = analyseTrack (*AudioData::fromBuffers (std::move (o[0]), std::move (o[1]), fs)); if (an.silent) return m; m.activeLufs = an.activeLufs; m.peakDb = an.peakDb; m.ltas = an.ltas; return m;
 }
