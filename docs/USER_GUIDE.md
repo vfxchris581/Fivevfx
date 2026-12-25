@@ -25,13 +25,28 @@ WAV 16/24/32-bit, AIFF or FLAC, at the session rate or 44.1 to 192 kHz, optional
 
 ## Plug-in: FIVE CLICK MIX (the whole application)
 
-The same window as the application, inside your DAW.
+### REAPER: mix the tracks in your project
+
+1. Save your project. Insert **FIVE CLICK MIX** on the master track.
+2. Pick a musical direction and press **Connect my REAPER tracks**. A new track named FIVE CLICK MIX appears and its window opens. Your tracks are routed into it after their own effects.
+3. Press **Run all steps**. The song plays once from the start while the plug-in listens, then it builds the mix. Stop playback to finish listening early.
+4. Press play in REAPER. You hear your live tracks mixed; change an amp or record a new take and the mix follows.
+
+- Connected tracks: everything that contains items (or is armed, or receives audio) and feeds the master. A folder with its own effects or fader move is connected as one track; a plain folder is opened.
+- Up to 31 tracks per instance.
+- The REAPER faders and pans of connected tracks are bypassed, not changed. Mix in the FIVE CLICK MIX window. Mute and solo in REAPER still work.
+- **File > Connect new REAPER tracks** adds tracks made later. **File > Disconnect and restore the routing** puts everything back; REAPER's undo works too. Disconnect before removing the plug-in, otherwise the tracks have no way to the master.
+- Bypass the plug-in to compare with the unmixed tracks.
+- After a big change in the parts or sounds, press **Analyze** again.
+- Scripts can drive it: `reaper.SetExtState("FiveClickMix", "command", "connect", false)`, also `run`, `analyze`, `build`, `mix`, `finalize`, `disconnect`. Progress is in the `status` key.
+
+### Any DAW: mix exported files
 
 1. Insert **FIVE CLICK MIX** on an empty audio or aux track.
-2. Export your tracks from the DAW as separate files (all starting at the same point) and drop the folder into the plug-in.
-3. Run the five steps. Press play in the DAW: the mix follows its transport, jumps and loops.
+2. Export your tracks as separate files (all starting at the same point) and drop the folder into the plug-in.
+3. Run the five steps. The mix follows the DAW's transport, jumps and loops.
 
-- A plug-in only receives the audio of the track it sits on, so it mixes the files you import, not the DAW's other tracks. Mute the originals, or you will hear both. Audio already on the plug-in's track passes through.
+- Mute the original tracks, or you will hear both. Audio already on the plug-in's track passes through.
 - If the song does not start at 0:00, put the DAW playhead where it starts and choose **File > Song starts at the DAW playhead**.
 - **Play** auditions the mix while the DAW is stopped.
 - The mix is saved in the DAW project. The audio files are referenced, not copied: keep them where they are.

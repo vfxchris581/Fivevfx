@@ -3,7 +3,7 @@ import math, random, struct, sys, wave
 fs, secs, out = 48000, 16, sys.argv[1]; random.seed(1)
 def write(name, f):
     with wave.open(f"{out}/{name}.wav", "wb") as w:
-        w.setnchannels(1); w.setsampwidth(2); w.setframerate(fs); w.writeframes(b"".join(struct.pack("<h", int(32767 * max(-1, min(1, f(i / fs))))) for i in range(fs * secs)))
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(fs); w.writeframes(b"".join(struct.pack("<h", int(32767 * .25 * max(-1.2, min(1.2, f(i / fs))))) for i in range(fs * secs)))
 def env(t, d): return math.exp(-t / d)
 write("a_kick", lambda t: .8 * math.sin(2 * math.pi * (55 * (t % .5) + 2.2 * (1 - env(t % .5, .02)))) * env(t % .5, .1))
 write("b_snare", lambda t: .5 * random.uniform(-1, 1) * env((t + .5) % 1, .08))

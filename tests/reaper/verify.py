@@ -20,10 +20,13 @@ def lag(a, b, r=600):
 bf, af, re = rd(f"{d}/before.wav"), rd(f"{d}/after.wav"), rd(f"{d}/reopened.wav")
 rms = lambda x: 20 * np.log10(np.sqrt((x ** 2).mean()) + 1e-12)
 check(rms(bf) > -40, "connected tracks are heard before mixing, dBFS RMS", round(rms(bf), 1))
-# separate every source by a least-squares fit at each candidate shift: unmixed render = sum of sources
-m = bf.sum(1)[: fs * 15]
-for n, s in zip(("kick", "snare", "bass", "guitar behind a latent effect", "vocal"), src):
-    l = lag(m, s); check(l == 0, f"{n}: timing in REAPER, samples off", l)
+# the unmixed render must be exactly the sum of the sources: solve their gains, subtract, look at what is left
+N = slice(fs, fs * 14); m = bf.sum(1)[N]; names = ("kick", "snare", "bass", "guitar behind a latent effect", "vocal")
+def left(shift):
+    A = np.stack([np.roll(s, k)[N] for s, k in zip(src, shift)], 1); g = np.linalg.lstsq(A, m, rcond=None)[0]; return 20 * np.log10(np.std(m - A @ g) / np.std(m) + 1e-12), g
+base, g = left([0] * 5); check(base < -60, "render minus all sources, dB left over", round(base, 1)); check(np.ptp(g) < 0.01, "all tracks arrive at the same gain, pan and faders bypassed", np.round(g, 3))
+for i, n in enumerate(names):
+    e = [left([k if j == i else 0 for j in range(5)])[0] for k in range(-3, 4)]; check(int(np.argmin(e)) == 3, f"{n}: timing in REAPER, samples off", int(np.argmin(e)) - 3)
 check(rms(af) > -30, "mixed song renders, dBFS RMS", round(rms(af), 1)); check(np.abs(af).max() <= 10 ** (-0.9 / 20), "peak stays under the ceiling, dBFS", round(20 * np.log10(np.abs(af).max()), 2)); check(np.abs(rms(af) - rms(bf)) > 1, "the mix differs from the raw tracks, dB", round(rms(af) - rms(bf), 1))
 l = lag(af.sum(1), src[1]); check(abs(l) <= 24, "snare after mixing: timing, samples", l)
 n = min(len(af), len(re)); c = np.corrcoef(af[fs:n - fs].sum(1), re[fs:n - fs].sum(1))[0, 1]; check(c > 0.99, "reopened project sounds the same, correlation", round(c, 5))
