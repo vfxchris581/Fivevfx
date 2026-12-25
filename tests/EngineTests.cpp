@@ -1,6 +1,13 @@
 #include "TestKit.h"
 #include <chrono>
 #include "engine/MixEngine.h"
+#include <cstdlib>
+#include <new>
+// counts heap use while "guarded" is set: the audio callback must never allocate or free
+static thread_local bool guarded = false; static std::atomic<int> heapCalls { 0 };
+void* operator new (std::size_t n) { if (guarded) ++heapCalls; if (void* p = std::malloc (n ? n : 1)) return p; throw std::bad_alloc(); }
+void operator delete (void* p) noexcept { if (guarded) ++heapCalls; std::free (p); }
+void operator delete (void* p, std::size_t) noexcept { if (guarded) ++heapCalls; std::free (p); }
 using namespace fcm; using namespace tk;
 
 static std::shared_ptr<AudioData> audio (const V& v, double fs = 48000) { std::vector<float> f (v.begin(), v.end()); return AudioData::fromBuffers (f, {}, fs); }
@@ -64,5 +71,15 @@ TEST (hundred_tracks_cpu)
     auto s = std::make_shared<Session>(); for (int i = 0; i < 100; ++i) { auto t = s->addTrack ("t", audio (noise (48000 * 3, 0.03, (uint64_t) i + 3))); t->bus = (BusKind) (i % 6); auto& p = t->strip; p.set (sp::hpOn, 1); p.set (sp::compOn, 1); for (int b = 0; b < 4; ++b) p.set (sp::eq (b, sp::eGain), 2); p.set (sp::satOn, (float) (i % 3 == 0)); t->mix.set (mp::sendRev, -20); }
     for (auto& b : s->buses) { b->strip.set (sp::compOn, 1); b->strip.set (sp::satOn, 1); }
     for (int h : { 0, 1 }) { MixEngine e (s); e.prepare (48000, h); e.playing = true; std::vector<float> L (512), R (512); double worst = 0, tot = 0; const int N = 280; for (int b = 0; b < N; ++b) { const auto t = std::chrono::steady_clock::now(); e.process (L.data(), R.data(), 512); const double d = std::chrono::duration<double> (std::chrono::steady_clock::now() - t).count() / (512 / 48000.0) * 100; tot += d; if (b > 5) worst = std::max (worst, d); } std::printf ("  100 tracks, 512 buffer, %d helper thread(s): average %.0f %%, worst block %.0f %% of real time\n", h, tot / N, worst); check (tot / N < 200, "100-track session measured", tot / N, "%"); }
+}
+TEST (audio_thread_never_allocates)
+{
+    auto s = std::make_shared<Session>(); for (int i = 0; i < 12; ++i) { auto t = s->addTrack ("t", audio (noise (96000, 0.1, (uint64_t) i + 1))); t->bus = (BusKind) (i % 6); if (i) t->duckKey = s->tracks[0]->id; t->mix.set (mp::sendRev, -10); t->mix.set (mp::sendDly, -10); } MixEngine e (s); e.prepare (48000, 1); e.playing = true; std::vector<float> L (1024), R (1024); Rng r; for (int b = 0; b < 5; ++b) e.process (L.data(), R.data(), 512); int bad = 0;
+    for (int b = 0; b < 400; ++b)
+    {
+        auto& t = *s->tracks[(size_t) b % 12]; for (int k = 0; k < 12; ++k) { const int id = (int) ((0.5 + 0.5 * r()) * (sp::count - 1)); t.strip.set (id, t.strip.layout()[(size_t) id].fromNorm ((float) (0.5 + 0.5 * r()))); } s->reverb.set (rp::decay, (float) (2 + r())); s->delay.set (dp::timeMs, (float) (400 + 200 * r())); if (b % 50 == 20) e.rebuild(); if (b % 70 == 5) e.seek (b * 100);
+        guarded = true; e.process (L.data(), R.data(), 64 + (b % 7) * 100); guarded = false; e.collect(); for (float x : L) bad += ! std::isfinite (x);
+    }
+    check (heapCalls == 0, "400 callbacks with live edits, seeks and graph swaps: heap calls on the audio thread", heapCalls); check (bad == 0, "... and all output finite", bad);
 }
 int main (int c, char** v) { return tk::run (c, v); }
