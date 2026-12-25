@@ -15,7 +15,7 @@ Version 0.1, 25 December 2026.
 
 - **No listening tests yet.** Sound quality has been measured, not judged by ear. The automatic mixer has been run on one real song (four stems, 6 seconds) and one synthetic 11-track song. It needs tuning on real multitrack sessions.
 - Recognition from audio alone is moderate; see [ANALYSIS](ANALYSIS.md).
-- 100 tracks at 48 kHz (EQ and compressor on all, saturation on a third) needed about 55 to 70 % of the real-time budget on average on a 2-core cloud machine, with single blocks up to 100 %. Older dual-core Macs will manage fewer.
+- 100 tracks at 48 kHz (EQ and compressor on all, saturation on a third) used 54 to 59 % of the real-time budget on average with one helper thread on the Linux, Mac and Windows build machines, and 84 to 95 % without. The Mac build machine had single blocks at 168 %, which would be an audible dropout at a 512-sample buffer. Older dual-core Macs will manage fewer tracks.
 - Saturation at 176.4 and 192 kHz runs without extra oversampling.
 - Builds are not signed with an Apple or Microsoft certificate, so both systems warn on first start.
 - Not tried in a real DAW yet; validated with pluginval and auval only.
