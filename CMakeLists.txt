@@ -22,6 +22,9 @@ target_link_libraries(fcm_core PUBLIC Threads::Threads)
 if(MSVC)
     target_compile_options(fcm_core PRIVATE /W4 /wd4100 /wd4127 /O2)
     target_compile_definitions(fcm_core PUBLIC _USE_MATH_DEFINES NOMINMAX)
+    # ship the C runtime inside the binaries: no redistributable needed
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "" FORCE)
+    set_property(TARGET fcm_core PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 else()
     target_compile_options(fcm_core PRIVATE -Wall -Wextra -Wshadow -O3)
 endif()
@@ -65,6 +68,18 @@ if(FCM_BUILD_APPS)
     target_compile_definitions(FiveClickMix PRIVATE ${FCM_DEFS})
     target_link_libraries(FiveClickMix PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
 
+    set(FCM_FORMATS VST3)
+    if(APPLE)
+        list(APPEND FCM_FORMATS AU)
+    endif()
+    juce_add_plugin(FiveClickMixStrip PRODUCT_NAME "FIVE CLICK MIX Strip" COMPANY_NAME "VFX Audio" BUNDLE_ID com.vfxaudio.fiveclickmixstrip
+        VERSION ${PROJECT_VERSION} PLUGIN_MANUFACTURER_CODE Vfxa PLUGIN_CODE Fcms FORMATS ${FCM_FORMATS}
+        VST3_CATEGORIES Fx Dynamics EQ AU_MAIN_TYPE kAudioUnitType_Effect COPY_PLUGIN_AFTER_BUILD FALSE)
+    set(FCM_PLUG source/plugin/Processor.cpp source/plugin/Editor.cpp source/plugin/Link.cpp)
+    target_sources(FiveClickMixStrip PRIVATE ${FCM_PLUG} ${FCM_UI})
+    target_compile_definitions(FiveClickMixStrip PUBLIC ${FCM_DEFS} JUCE_VST3_CAN_REPLACE_VST2=0)
+    target_link_libraries(FiveClickMixStrip PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
+
     option(FCM_BUILD_APP_CHECK "Build the headless application check" ON)
     if(FCM_BUILD_TESTS AND FCM_BUILD_APP_CHECK)
         juce_add_console_app(FcmAppCheck PRODUCT_NAME "FcmAppCheck")
@@ -73,5 +88,12 @@ if(FCM_BUILD_APPS)
         target_compile_definitions(FcmAppCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1
             JUCE_MODAL_LOOPS_PERMITTED=1 FCM_VERSION="${PROJECT_VERSION}")
         target_link_libraries(FcmAppCheck PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
+
+        juce_add_console_app(FcmPluginCheck PRODUCT_NAME "FcmPluginCheck")
+        target_sources(FcmPluginCheck PRIVATE tests/PluginCheck.cpp ${FCM_PLUG} ${FCM_UI})
+        target_include_directories(FcmPluginCheck PRIVATE tests)
+        target_compile_definitions(FcmPluginCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1
+            JUCE_MODAL_LOOPS_PERMITTED=1 FCM_VERSION="${PROJECT_VERSION}" JucePlugin_Name="FIVE CLICK MIX Strip")
+        target_link_libraries(FcmPluginCheck PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
     endif()
 endif()

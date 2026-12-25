@@ -48,11 +48,11 @@ private:
 class StripEditor : public juce::Component, private juce::Timer
 {
 public:
-    StripEditor (std::unique_ptr<ParamTarget> t, double sampleRate, StripMeters* m, juce::Colour accent, juce::String title, std::unique_ptr<ParamTarget> extra = {}, juce::String extraName = {}); ~StripEditor() override;
+    StripEditor (std::unique_ptr<ParamTarget> t, double sampleRate, StripMeters* m, juce::Colour accent, juce::String title, std::vector<std::pair<std::unique_ptr<ParamTarget>, juce::String>> extras = {}, bool extrasFirst = true); ~StripEditor() override;
     EqGraph& graph() { return *eq; } void resized() override; void paint (juce::Graphics&) override;
     static juce::File presetDir();
 private:
     class Module; void timerCallback() override; void presetMenu(); void loadPreset (const juce::var&); void selectBand (int b);
-    std::unique_ptr<ParamTarget> target, extraTarget; StripMeters* meters; juce::Colour accent; juce::String title; std::unique_ptr<EqGraph> eq; juce::OwnedArray<ParamControl> bandCtl; std::unique_ptr<juce::ToggleButton> eqOn; juce::Viewport view; juce::Component holder; juce::OwnedArray<Module> modules; juce::TextButton presets { "Presets" }; juce::OwnedArray<ParamControl> io; juce::OwnedArray<juce::TextButton> bandBtn; std::unique_ptr<juce::FileChooser> chooser;
+    std::unique_ptr<ParamTarget> target; std::vector<std::pair<std::unique_ptr<ParamTarget>, juce::String>> extra; StripMeters* meters; juce::Colour accent; juce::String title; std::unique_ptr<EqGraph> eq; juce::OwnedArray<ParamControl> bandCtl; std::unique_ptr<juce::ToggleButton> eqOn; juce::Viewport view; juce::Component holder; juce::OwnedArray<Module> modules; juce::TextButton presets { "Presets" }; juce::OwnedArray<ParamControl> io; juce::OwnedArray<juce::TextButton> bandBtn; std::unique_ptr<juce::FileChooser> chooser;
 };
 }
