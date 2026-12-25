@@ -1,0 +1,10 @@
+build/
+build-*/
+dist/
+.vs/
+.vscode/
+.idea/
+*.user
+.DS_Store
+ui-check/
+test-audio/
