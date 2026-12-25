@@ -38,7 +38,7 @@ bool AutoMixer::analyse (Session& s, MixReport& r, const Progress& p)
     r.clearScope ("Analysis"); std::vector<std::pair<const TrackAnalysis*, double>> on;
     for (auto& t : s.tracks) if (t->analysis)
     {
-        if (! t->roleByUser) { const auto g = classify (*t->analysis, t->name); assignRole (*t, g.role, false); t->roleConfidence = (float) g.confidence; t->roleReason = g.reason; }
+        if (! t->roleByUser) { const auto g = classify (*t->analysis, t->name); if (g.role != t->role || t->roleConfidence <= 0) assignRole (*t, g.role, false); t->roleConfidence = (float) g.confidence; t->roleReason = g.reason; }
         if (! t->analysis->silent) on.push_back ({ t->analysis.get(), t->bus == BusKind::drums ? (t->role == Role::kick || t->role == Role::snare || t->role == Role::drumLoop ? 3.0 : 1.5) : 0.4 });
         r.add ("Analysis", fmt ("%s: %s, %.0f %% sure (%s)", t->name.c_str(), roleName (t->role), t->roleConfidence * 100, t->roleReason.c_str())); if (std::abs (t->analysis->dc) > 0.003) r.add ("Analysis", fmt ("%s: DC offset %.1f %%, removed by the high-pass", t->name.c_str(), t->analysis->dc * 100));
     }

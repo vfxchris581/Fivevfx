@@ -28,12 +28,13 @@ Name: "full"; Description: "Application and VST3 plug-in"
 Name: "custom"; Description: "Custom"; Flags: iscustom
 [Components]
 Name: "app"; Description: "FIVE CLICK MIX application"; Types: full custom
-Name: "vst3"; Description: "FIVE CLICK MIX Strip VST3 plug-in"; Types: full custom
+Name: "vst3"; Description: "VST3 plug-ins (FIVE CLICK MIX and FIVE CLICK MIX Strip)"; Types: full custom
 [Tasks]
 Name: "desktop"; Description: "Create a desktop shortcut"; Components: app; Flags: unchecked
 [Files]
 Source: "{#BuildDir}\FiveClickMix_artefacts\Release\FIVE CLICK MIX.exe"; DestDir: "{app}"; Components: app; Flags: ignoreversion
 Source: "{#BuildDir}\FiveClickMixStrip_artefacts\Release\VST3\FIVE CLICK MIX Strip.vst3\*"; DestDir: "{commoncf64}\VST3\FIVE CLICK MIX Strip.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BuildDir}\FiveClickMixPlugin_artefacts\Release\VST3\FIVE CLICK MIX.vst3\*"; DestDir: "{commoncf64}\VST3\FIVE CLICK MIX.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
 Name: "{autoprograms}\FIVE CLICK MIX"; Filename: "{app}\FIVE CLICK MIX.exe"; Components: app
 Name: "{autodesktop}\FIVE CLICK MIX"; Filename: "{app}\FIVE CLICK MIX.exe"; Tasks: desktop

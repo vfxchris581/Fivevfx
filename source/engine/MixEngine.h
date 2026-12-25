@@ -75,13 +75,17 @@ public:
     void rebuild();
     /** Message thread, periodically: frees graphs the audio thread has finished with. */
     void collect();
-    void process (float* L, float* R, int n) noexcept;
+    void process (float* L, float* R, int n) noexcept { run (L, R, n, false, 0); }
+    /** Follows an external clock (a DAW): plays from exactly songPos, ignoring loop and song end. */
+    void processAt (float* L, float* R, int n, int64_t songPos) noexcept { run (L, R, n, true, songPos); }
+    static int latencyAt (double sampleRate) { Session s; return MixGraph (s, sampleRate).latency(); }
 
     std::atomic<bool> playing { false }; std::atomic<int64_t> position { 0 }; std::atomic<int64_t> loopStart { -1 }, loopEnd { -1 };
     void seek (int64_t p) noexcept { seekTo.store (p); }
     std::atomic<float> cpu { 0 }, momentary { -200 }, shortTerm { -200 }, integrated { -200 }, truePeakHold { 0 }, limiterGr { 0 }, correlation { 1 }, masterL { 0 }, masterR { 0 }; std::atomic<bool> resetMeters { false };
     std::shared_ptr<Session> session;
 private:
+    void run (float* L, float* R, int n, bool external, int64_t songPos) noexcept; int64_t quiet = 0;
     std::atomic<MixGraph*> pending { nullptr }, retired { nullptr }; MixGraph* current = nullptr; std::unique_ptr<WorkerPool> pool;
     double fs = 48000; std::atomic<int64_t> seekTo { -1 }; int64_t pos = 0;
 };

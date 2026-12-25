@@ -1,6 +1,6 @@
 # Status
 
-Version 0.1, 25 December 2026.
+Version 0.2, 25 December 2026. New: the whole application as a VST3 / AU plug-in; the engine now idles when stopped; reopened sessions keep manual edits when a later step is run.
 
 ## Working, with DSP, controls, saving and automated tests
 
@@ -9,6 +9,7 @@ Version 0.1, 25 December 2026.
 - Analysis, instrument recognition, masking model, frequency ownership, automatic buses.
 - Mixer, strip editor, waveforms, loops, insight view, session files, export with stems.
 - VST3 and AU strip with host automation, state recall, presets, sidechain and linked instances.
+- Full-application plug-in: transport sync, rate conversion, latency compensation and project recall, tested against a simulated DAW.
 - 44.1 to 192 kHz.
 
 ## Limits you should know
@@ -26,6 +27,6 @@ Version 0.1, 25 December 2026.
 1. Tune directions and role levels on real multitracks, by ear and against reference mixes.
 2. Test in Logic, Cubase, Reaper, Ableton Live and Studio One.
 3. Trained instrument classifier with an independent test set.
-4. Fader automation in the application.
+4. Fader automation in the application and the full plug-in.
 5. Vectorised strips (SSE/AVX/NEON) for more tracks.
 6. Code signing and notarisation.

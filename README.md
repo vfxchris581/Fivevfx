@@ -7,8 +7,8 @@ Automatic whole-song mixing in five steps: **Import, Analyze, Build, Mix, Finali
 | | |
 |---|---|
 | Application | macOS 10.13+ (Intel and Apple Silicon), Windows 10/11 x64 |
-| Plug-in | FIVE CLICK MIX Strip: VST3 (Mac, Windows), Audio Unit (Mac) |
-| Status | 0.1, first complete build. See [STATUS](docs/STATUS.md) for what is and is not done |
+| Plug-ins | FIVE CLICK MIX (the whole application in your DAW) and FIVE CLICK MIX Strip (one channel): VST3 on Mac and Windows, Audio Unit on Mac |
+| Status | 0.2. See [STATUS](docs/STATUS.md) for what is and is not done |
 
 ## Download
 

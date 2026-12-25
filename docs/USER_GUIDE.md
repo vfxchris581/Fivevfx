@@ -23,6 +23,21 @@ Pick the musical direction before Build. **Run all steps** does 2 to 5 in one go
 
 WAV 16/24/32-bit, AIFF or FLAC, at the session rate or 44.1 to 192 kHz, optionally with bus stems. 16 and 24-bit files are dithered.
 
+## Plug-in: FIVE CLICK MIX (the whole application)
+
+The same window as the application, inside your DAW.
+
+1. Insert **FIVE CLICK MIX** on an empty audio or aux track.
+2. Export your tracks from the DAW as separate files (all starting at the same point) and drop the folder into the plug-in.
+3. Run the five steps. Press play in the DAW: the mix follows its transport, jumps and loops.
+
+- A plug-in only receives the audio of the track it sits on, so it mixes the files you import, not the DAW's other tracks. Mute the originals, or you will hear both. Audio already on the plug-in's track passes through.
+- If the song does not start at 0:00, put the DAW playhead where it starts and choose **File > Song starts at the DAW playhead**.
+- **Play** auditions the mix while the DAW is stopped.
+- The mix is saved in the DAW project. The audio files are referenced, not copied: keep them where they are.
+- Files are converted to the project's sample rate.
+- The DAW can automate Bypass and Mix Output. Individual faders cannot be automated yet.
+
 ## Plug-in: FIVE CLICK MIX Strip
 
 1. Put it on each track that should take part.

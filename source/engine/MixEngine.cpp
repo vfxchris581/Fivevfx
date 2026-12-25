@@ -218,21 +218,25 @@ void MixEngine::prepare (double sampleRate, int helpers) { fs = sampleRate; pool
 void MixEngine::rebuild() { auto* g = new MixGraph (*session, fs); g->keep = session; delete pending.exchange (g); }
 void MixEngine::collect() { delete retired.exchange (nullptr); }
 
-void MixEngine::process (float* L, float* R, int n) noexcept
+void MixEngine::run (float* L, float* R, int n, bool external, int64_t songPos) noexcept
 {
     ScopedNoDenormals nd; const auto t0 = std::chrono::steady_clock::now();
     if (retired.load() == nullptr) if (auto* g = pending.exchange (nullptr)) { retired.store (current); current = g; } // old graph is freed by collect()
     if (! current) { std::fill (L, L + n, 0.0f); std::fill (R, R + n, 0.0f); return; }
     if (resetMeters.exchange (false)) { current->loudness.requestReset(); current->masterMeters.requestHoldReset(); }
-    const int64_t sk = seekTo.exchange (-1); if (sk >= 0) pos = sk;
+    const int64_t sk = seekTo.exchange (-1); if (sk >= 0) pos = sk; if (external) pos = songPos;
+    // stopped and fully decayed (longer than the longest echo): nothing can sound, so use no CPU
+    if (external || playing.load()) quiet = 0; else if (quiet > (int64_t) (4 * fs)) { std::fill (L, L + n, 0.0f); std::fill (R, R + n, 0.0f); position.store (pos); cpu.store (cpu.load() * 0.9f); return; }
     double l[MixGraph::kBlock], r[MixGraph::kBlock];
     for (int o = 0; o < n; )
     {
-        const bool play = playing.load(); int k = std::min (MixGraph::kBlock, n - o); const int64_t le = loopEnd.load(), ls = loopStart.load();
-        if (play && ls >= 0 && le > ls && pos < le) k = (int) std::min<int64_t> (k, le - pos);
+        const bool play = external || playing.load(); int k = std::min (MixGraph::kBlock, n - o); const int64_t le = loopEnd.load(), ls = loopStart.load();
+        if (play && ! external && ls >= 0 && le > ls && pos < le) k = (int) std::min<int64_t> (k, le - pos);
         current->process (pos, play, l, r, k, pool.get());
         for (int i = 0; i < k; ++i) { L[o + i] = (float) l[i]; R[o + i] = (float) r[i]; }
-        if (play) { pos += k; if (ls >= 0 && le > ls && pos >= le) pos = ls; if (current->songLength > 0 && pos >= current->songLength + (int64_t) fs * 2) { playing = false; pos = 0; } }
+        for (int i = 0; i < k; ++i) quiet = play || std::abs (l[i]) > 1.0e-6 || std::abs (r[i]) > 1.0e-6 ? 0 : quiet + 1;
+        if (play) pos += k;
+        if (play && ! external) { if (ls >= 0 && le > ls && pos >= le) pos = ls; if (current->songLength > 0 && pos >= current->songLength + (int64_t) fs * 2) { playing = false; pos = 0; } }
         o += k;
     }
     position.store (pos); auto& lm = current->loudness; momentary = lm.getMomentary(); shortTerm = lm.getShortTerm(); integrated = lm.getIntegrated(); correlation = current->masterMeters.getCorrelation();

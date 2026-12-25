@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Oldest supported macOS (ignored elsewhere)")
-project(FiveClickMix VERSION 0.1.0 LANGUAGES C CXX)
+project(FiveClickMix VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -80,6 +80,14 @@ if(FCM_BUILD_APPS)
     target_compile_definitions(FiveClickMixStrip PUBLIC ${FCM_DEFS} JUCE_VST3_CAN_REPLACE_VST2=0)
     target_link_libraries(FiveClickMixStrip PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
 
+    # the complete application as a plug-in
+    juce_add_plugin(FiveClickMixPlugin PRODUCT_NAME "FIVE CLICK MIX" COMPANY_NAME "VFX Audio" BUNDLE_ID com.vfxaudio.fiveclickmixplugin
+        VERSION ${PROJECT_VERSION} PLUGIN_MANUFACTURER_CODE Vfxa PLUGIN_CODE Fcmx FORMATS ${FCM_FORMATS}
+        VST3_CATEGORIES Fx Mastering AU_MAIN_TYPE kAudioUnitType_Effect COPY_PLUGIN_AFTER_BUILD FALSE)
+    target_sources(FiveClickMixPlugin PRIVATE source/plugin/MixEntry.cpp source/plugin/MixProcessor.cpp ${FCM_APP} ${FCM_UI})
+    target_compile_definitions(FiveClickMixPlugin PUBLIC ${FCM_DEFS} JUCE_VST3_CAN_REPLACE_VST2=0)
+    target_link_libraries(FiveClickMixPlugin PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
+
     option(FCM_BUILD_APP_CHECK "Build the headless application check" ON)
     if(FCM_BUILD_TESTS AND FCM_BUILD_APP_CHECK)
         juce_add_console_app(FcmAppCheck PRODUCT_NAME "FcmAppCheck")
@@ -88,6 +96,13 @@ if(FCM_BUILD_APPS)
         target_compile_definitions(FcmAppCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1
             JUCE_MODAL_LOOPS_PERMITTED=1 FCM_VERSION="${PROJECT_VERSION}")
         target_link_libraries(FcmAppCheck PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
+
+        juce_add_console_app(FcmMixPluginCheck PRODUCT_NAME "FcmMixPluginCheck")
+        target_sources(FcmMixPluginCheck PRIVATE tests/MixPluginCheck.cpp source/plugin/MixProcessor.cpp ${FCM_APP} ${FCM_UI})
+        target_include_directories(FcmMixPluginCheck PRIVATE tests)
+        target_compile_definitions(FcmMixPluginCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1
+            JUCE_MODAL_LOOPS_PERMITTED=1 FCM_VERSION="${PROJECT_VERSION}")
+        target_link_libraries(FcmMixPluginCheck PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
 
         juce_add_console_app(FcmPluginCheck PRODUCT_NAME "FcmPluginCheck")
         target_sources(FcmPluginCheck PRIVATE tests/PluginCheck.cpp ${FCM_PLUG} ${FCM_UI})

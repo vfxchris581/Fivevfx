@@ -12,6 +12,7 @@ ImportResult importAudio (const juce::File& f, double sessionRate);
 /** Sample rate of a file without decoding it, 0 if unreadable. */
 double probeSampleRate (const juce::File& f);
 bool isAudioFile (const juce::File& f);
+/** Removes cache files left behind by a crash. Live ones delete themselves; other instances are not disturbed. */
 void clearAudioCache();
 
 enum class ExportFormat { wav16, wav24, wav32f, aiff24, flac24 };
@@ -22,8 +23,11 @@ juce::Result writeAudio (const juce::File& f, const std::vector<float>& l, const
 juce::var paramsToVar (const ParamSet& p);
 void varToParams (const juce::var& v, ParamSet& p); // unknown ids are ignored, missing ones get defaults: old sessions keep loading
 
-struct AppState { Direction direction = Direction::balanced; double targetLufs = -12; int stepsDone = 0; };
+struct AppState { Direction direction = Direction::balanced; double targetLufs = -12; int stepsDone = 0; double hostStart = 0; };
 juce::Result saveSession (const Session& s, const AppState& a, const MixReport& r, const juce::File& f);
+juce::String sessionToText (const Session& s, const AppState& a, const MixReport& r, const juce::File& folder);
 struct LoadedSession { std::shared_ptr<Session> session; AppState app; MixReport report; juce::StringArray missing; juce::Result result = juce::Result::ok(); };
+/** rate > 0 loads the audio at that sample rate instead of the saved one. */
+LoadedSession sessionFromText (const juce::String& text, const juce::File& folder, const std::function<void (double, juce::String)>& progress = {}, double rate = 0);
 LoadedSession loadSession (const juce::File& f, const std::function<void (double, juce::String)>& progress = {});
 }
