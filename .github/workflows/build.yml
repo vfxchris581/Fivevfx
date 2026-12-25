@@ -105,10 +105,13 @@ jobs:
           ./build/FcmAppCheck_artefacts/Release/FcmAppCheck.exe ui-check
           ./build/FcmPluginCheck_artefacts/Release/FcmPluginCheck.exe ui-check
       - name: pluginval, strictness 8
-        shell: bash
+        shell: pwsh
         run: |
-          curl -sSfLo pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip && unzip -q pv.zip
-          ./pluginval.exe --strictness-level 8 --validate-in-process --validate "build/FiveClickMixStrip_artefacts/Release/VST3/FIVE CLICK MIX Strip.vst3"
+          Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pv.zip
+          Expand-Archive pv.zip -DestinationPath pv
+          $p = Start-Process pv\pluginval.exe -ArgumentList '--strictness-level 8 --validate-in-process --output-dir pvlog --validate "build\FiveClickMixStrip_artefacts\Release\VST3\FIVE CLICK MIX Strip.vst3"' -Wait -PassThru -NoNewWindow
+          Get-ChildItem pvlog -ErrorAction SilentlyContinue | Get-Content -Tail 15
+          if ($p.ExitCode -ne 0) { throw "pluginval exit code $($p.ExitCode)" }
       - name: Installer
         shell: pwsh
         run: |
