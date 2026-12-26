@@ -42,6 +42,7 @@ public:
     }
     bool input (const float* L, const float* R, int n, int64_t pos, bool playing) noexcept override
     {
+        if (h.mix.load() == me) h.beat.fetch_add (1);
         if (playing) { float pk = 0; for (int i = 0; i < n; ++i) pk = juce::jmax (pk, std::abs (L[i]), std::abs (R[i])); if (! recording.load()) { if (pk > 1.0e-3f) loud = true; heard.fetch_add (n); } }
         rolling = playing; if (! recording.load (std::memory_order_acquire)) return busyCal.load(); int64_t k = tapeLen.load (std::memory_order_relaxed); if (! playing || (k > 0 && tapePos.load() + k != pos)) { broken = true; return true; } if (k == 0) tapePos = pos; const int m = (int) juce::jmin<int64_t> (n, (int64_t) tape.size() - k); for (int i = 0; i < m; ++i) tape[(size_t) (k + i)] = 0.5f * (L[i] + R[i]); tapeLen.store (k + m, std::memory_order_release); return true;
     }

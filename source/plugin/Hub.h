@@ -22,7 +22,7 @@ struct Lane
     std::atomic<uint32_t> burstDone; std::atomic<int64_t> burstPos;
     std::atomic<float> ring[2][kRing];
 };
-struct Hub { std::atomic<uint64_t> mix; std::atomic<int> mixActive, connected, burstLane; std::atomic<uint32_t> burstSerial; Lane lanes[kLanes]; };
+struct Hub { std::atomic<uint64_t> mix; std::atomic<int> mixActive, connected, burstLane; std::atomic<uint32_t> burstSerial, beat; /* counts the full plug-in's blocks */ Lane lanes[kLanes]; };
 /** Message thread. The one hub of this process. */
 Hub& get();
 /** Coded burst: +1/-1, sounds like a click of noise, unmistakable to a correlator. */
@@ -39,7 +39,7 @@ public:
     void process (float* L, float* R, int n, int64_t pos, bool playing, bool handOver, double fs) noexcept;
     bool handedOver() const { return taken.load(); }
 private:
-    std::atomic<Lane*> at { nullptr }; Hub* hub = nullptr; uint64_t me = 0; uint32_t serial = 0, rnd = 1; int burstAt = -1; double pass = 1; std::atomic<bool> taken { false };
+    std::atomic<Lane*> at { nullptr }; Hub* hub = nullptr; uint64_t me = 0; uint32_t serial = 0, rnd = 1, beat = 0; int64_t idle = 0; int burstAt = -1; double pass = 1; std::atomic<bool> taken { false };
 };
 /** Full plug-in side, one per lane. */
 class Reader

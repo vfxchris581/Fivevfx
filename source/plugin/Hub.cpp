@@ -39,7 +39,8 @@ bool Writer::claim()
 void Writer::release() { if (auto* l = at.exchange (nullptr)) { l->active = 0; l->segPlaying = 0; l->owner = 0; } }
 void Writer::process (float* L, float* R, int n, int64_t pos, bool playing, bool handOver, double fs) noexcept
 {
-    auto* l = at.load(); const bool give = l && handOver && hub->mix.load() != 0 && hub->mixActive.load() != 0 && hub->connected.load() != 0; taken = give; if (! l) return; const int64_t w = l->written.load (std::memory_order_relaxed);
+    auto* l = at.load(); if (l) { if (const auto b = hub->beat.load(); b != beat) { beat = b; idle = 0; } else idle += n; } // switched off, bypassed or put to sleep by the DAW: a second later the track plays by itself
+    const bool give = l && idle < (int64_t) fs && handOver && hub->mix.load() != 0 && hub->mixActive.load() != 0 && hub->connected.load() != 0; taken = give; if (! l) return; const int64_t w = l->written.load (std::memory_order_relaxed);
     const bool was = l->segPlaying.load (std::memory_order_relaxed) != 0; if (playing != was || (playing && l->segPos.load (std::memory_order_relaxed) + (w - l->segCount.load (std::memory_order_relaxed)) != pos)) { l->segSeq.fetch_add (1); l->segCount = w; l->segPos = pos; l->segPlaying = playing ? 1 : 0; l->segSeq.fetch_add (1); burstAt = -1; }
     for (int i = 0; i < n; ++i) { const auto k = (size_t) ((w + i) & (kRing - 1)); l->ring[0][k].store (L[i], std::memory_order_relaxed); l->ring[1][k].store (R ? R[i] : L[i], std::memory_order_relaxed); }
     l->written.store (w + n, std::memory_order_release);

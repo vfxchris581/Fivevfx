@@ -36,7 +36,9 @@ step("run all steps", 400, function(first)
   if status() == "5 tracks, step 5, ready" then check(true, "listens while you play, then mixes", status()); return true end; return false
 end)
 step("render the mix", 120, function() render("after"); return true end)
-step("bypass render", 120, function() reaper.TrackFX_SetEnabled(reaper.GetMasterTrack(0), mix, false); render("bypassed"); reaper.TrackFX_SetEnabled(reaper.GetMasterTrack(0), mix, true); return true end)
+local function param(v) local m = reaper.GetMasterTrack(0); for i = 0, reaper.TrackFX_GetNumParams(m, mix) - 1 do local _, n = reaper.TrackFX_GetParamName(m, mix, i, ""); if n == "Bypass" then reaper.TrackFX_SetParam(m, mix, i, v); return true end end return false end
+step("raw tracks through the plug-in", 120, function() check(param(1), "the plug-in's own Bypass"); render("bypassed"); param(0); return true end)
+step("switched off in the DAW", 120, function() reaper.TrackFX_SetEnabled(reaper.GetMasterTrack(0), mix, false); render("off"); reaper.TrackFX_SetEnabled(reaper.GetMasterTrack(0), mix, true); return true end)
 step("save and reopen", 90, function(first)
   if first then reaper.Main_SaveProjectEx(0, dir .. "/test.rpp", 0); reaper.SetExtState(S, "status", "", false); reaper.Main_openProject("noprompt:" .. dir .. "/test.rpp"); return false end
   if status() ~= "5 tracks, step 5, ready" then return false end; check(true, "saved project reopens with the mix and the connection", status()); return true

@@ -60,7 +60,7 @@ WAV 16/24/32-bit, AIFF or FLAC, at the session rate or 44.1 to 192 kHz, optional
 
 Once connected, a track is mixed in FIVE CLICK MIX and its Send outputs silence. Leave channel faders up and tracks unmuted: their level no longer matters, but at the start of playback each Send puts a very short test signal on its track so that FIVE CLICK MIX can measure the DAW's delays. A muted track cannot be measured, and FIVE CLICK MIX tells you so. Effects and sends *after* the Send get no sound. Up to 31 tracks.
 
-*File > Disconnect* or removing FIVE CLICK MIX returns the tracks to normal playback.
+*File > Disconnect* or removing or switching off FIVE CLICK MIX returns the tracks to normal playback.
 
 | Version | What works |
 |---|---|

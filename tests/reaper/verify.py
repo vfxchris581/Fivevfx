@@ -32,7 +32,7 @@ if SENDS:  # tracks handed over by FIVE CLICK MIX Send: bypassing the mix plays 
         for i, n in enumerate(("kick", "snare", "bass", "guitar behind a latent effect", "vocal")):
             e = [left([k if j == i else 0 for j in range(5)])[0] for k in range(-3, 4)]; check(int(np.argmin(e)) == 3, f"{what}: {n}, samples off", int(np.argmin(e)) - 3)
         if equal: check(np.ptp(np.abs(g)) < 0.01, "all tracks arrive at the same gain", np.round(g, 3))
-    fit(rd(f"{d}/bypassed.wav"), "handed-over tracks", True); fit(bf, "tracks after removing the plug-in", False)
+    fit(rd(f"{d}/bypassed.wav"), "handed-over tracks", True); fit(rd(f"{d}/off.wav"), "tracks with the plug-in switched off", False); fit(bf, "tracks after removing the plug-in", False)
 else:
     N = slice(fs, fs * 14); m = bf.sum(1)[N]; names = ("kick", "snare", "bass", "guitar behind a latent effect", "vocal")
     def left(shift):
