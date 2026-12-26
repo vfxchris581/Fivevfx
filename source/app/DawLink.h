@@ -6,7 +6,7 @@ namespace fcm::app
 {
 constexpr int kLivePairs = 31; // stereo input pairs 1..31; pair 0 is the plug-in's own track
 
-struct LiveSource { int pair; std::string id, name; };
+struct LiveSource { int pair; std::string id, name; int64_t delay = 0; }; // delay: samples by which the track's own song position runs ahead of the mix (measured)
 /** Implemented for REAPER. Every call is made on the message thread. */
 struct DawLink
 {
@@ -17,6 +17,7 @@ struct DawLink
     virtual juce::String disconnect() = 0;
     virtual void play() = 0; virtual void stop() = 0; virtual double songLength() = 0;
     virtual juce::String takeCommand() { return {}; } virtual void publish (const juce::String&) {} virtual juce::String handoverDirection() { return {}; }
+    virtual void listening (bool) {} virtual void service() {} /* 30 Hz */ virtual juce::String notice() { return {}; } virtual juce::var state() const { return {}; } virtual void setState (const juce::var&) {}
 };
 
 /** Records the connected tracks while the DAW plays. The audio thread only copies into a ring;

@@ -34,3 +34,6 @@ The first four folders do not depend on JUCE. App, plug-in and tests link the sa
 
 `host::readControls` recognises knobs from parameter names and displayed values. `mixing/Dialer` sets them on the twin: an EQ is fitted until its impulse response matches the planned curve; a compressor's threshold is searched until the measured reduction matches the plan, with a quiet probe tone separating fixed gain from compression. Results outside tolerance are rejected and the built-in tool is used. The accepted settings are then copied to the audible plug-in.
 
+## FIVE CLICK MIX Send
+
+`plugin/Hub` is a block of memory shared by all binaries in the DAW's process (its address travels in a process environment variable). Each Send writes its track into a lock-free ring tagged with song positions; `SendBridge` reads them on the main output. DAWs differ in how they delay-compensate and report positions, so each lane's delay is measured: on playback the Sends, one after another, output a 1023-sample coded burst, and the full plug-in finds it in its input by correlation (its own input is muted meanwhile). REAPER uses its routing API instead (`Bridges.cpp`).

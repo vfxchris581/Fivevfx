@@ -164,11 +164,12 @@ void Controller::syncLive (const std::vector<LiveSource>& src)
         if (! t) { changed = true; if (auto p = parked.find (s.id); p != parked.end()) { t = p->second; parked.erase (p); if (session->find (t->id)) t->id = session->nextId++; ts.push_back (t); if (parkedSteps > app.stepsDone) app.stepsDone = parkedSteps; } else { t = session->addTrack (s.name, nullptr); t->liveId = s.id; t->liveName = s.name; bool named = false; const auto r = roleFromName (s.name, named); if (named) AutoMixer::assignRole (*t, r, false); } }
         if (t->input != s.pair) { t->input = s.pair; changed = true; } if (t->liveName != s.name) { if (t->name == t->liveName) t->name = s.name; t->liveName = s.name; changed = true; }
     }
-    if (! changed) return; undo.clear(); if (! src.empty()) { app.stepsDone = juce::jmax (1, app.stepsDone); if (session->title == "Untitled") session->title = "Connected tracks"; } if (ts.empty()) { parkedSteps = juce::jmax (parkedSteps, app.stepsDone); app.stepsDone = 0; } else parkedSteps = 0; if (! channel (selectedId)) selectedId = ts.empty() ? -1 : ts.front()->id; structureChanged();
+    bool moved = false; for (auto& q : src) for (auto& t : ts) if (t->liveId == q.id && t->audio && t->liveDelay != q.delay) { t->offset += q.delay - t->liveDelay; t->liveDelay = q.delay; moved = true; } // a newly measured delay also moves what was recorded with the old one
+    if (! changed) { if (moved) structureChanged(); return; } undo.clear(); if (! src.empty()) { app.stepsDone = juce::jmax (1, app.stepsDone); if (session->title == "Untitled") session->title = "Connected tracks"; } if (ts.empty()) { parkedSteps = juce::jmax (parkedSteps, app.stepsDone); app.stepsDone = 0; } else parkedSteps = 0; if (! channel (selectedId)) selectedId = ts.empty() ? -1 : ts.front()->id; structureChanged();
 }
 void Controller::serviceDaw()
 {
-    if (daw == nullptr || ! daw->available() || hostRate.load() <= 0) return; juce::String msg; if (wantConnect) { wantConnect = false; msg = daw->connect (directionId (app.direction)); } if (wantDisconnect) { wantDisconnect = false; msg = daw->disconnect(); } if (msg.isNotEmpty() && onMessage) onMessage ("FIVE CLICK MIX", msg);
+    if (daw == nullptr || ! daw->available() || hostRate.load() <= 0) return; daw->service(); juce::String msg = ticks % 30 == 0 ? daw->notice() : juce::String(); if (wantConnect) { wantConnect = false; msg = daw->connect (directionId (app.direction)); } if (wantDisconnect) { wantDisconnect = false; msg = daw->disconnect(); } if (msg.isNotEmpty() && onMessage) onMessage ("FIVE CLICK MIX", msg);
     if (ticks % 10 == 0)
     {
         if (const auto d = daw->handoverDirection(); d.isNotEmpty()) { app.direction = directionFromId (d.toStdString()); app.targetLufs = directionLoudness (app.direction); sendChangeMessage(); } syncLive (daw->sources());
@@ -179,17 +180,17 @@ void Controller::serviceDaw()
 // ------------------------------------------------------------------ listening to live tracks
 void Controller::beginListening()
 {
-    std::vector<int> p; for (auto& t : session->tracks) if (t->input > 0) p.push_back (t->input); auto c = std::make_unique<LiveCapture> (p, hostRate.load()); cancelled = false; sawPlay = false; listenTicks = 0; { const juce::SpinLock::ScopedLockType l (audioLock); capture = std::move (c); if (engine) engine->playing = false; } if (daw && daw->available()) daw->play(); report_ (0, "Listening..."); sendChangeMessage();
+    std::vector<int> p; for (auto& t : session->tracks) if (t->input > 0) p.push_back (t->input); auto c = std::make_unique<LiveCapture> (p, hostRate.load()); cancelled = false; sawPlay = false; listenTicks = 0; { const juce::SpinLock::ScopedLockType l (audioLock); capture = std::move (c); if (engine) engine->playing = false; } if (daw && daw->available()) { daw->listening (true); daw->play(); } report_ (0, "Listening..."); sendChangeMessage();
 }
 void Controller::serviceListening()
 {
-    ++listenTicks; const double sec = (double) capture->recorded() / juce::jmax (1.0, hostRate.load()), len = daw && daw->available() ? daw->songLength() : 0; sawPlay = sawPlay || (hostPlaying.load() && sec > 0); const bool playing = hostPlaying.load();
+    ++listenTicks; if (daw && daw->available()) daw->service(); const double sec = (double) capture->recorded() / juce::jmax (1.0, hostRate.load()), len = daw && daw->available() ? daw->songLength() : 0; sawPlay = sawPlay || (hostPlaying.load() && sec > 0); const bool playing = hostPlaying.load();
     report_ (len > 0 ? juce::jlimit (0.0, 1.0, sec / len) : 0.0, ! sawPlay && listenTicks > 45 ? juce::String ("Press play in your DAW") : "Listening " + juce::String ((int) sec / 60) + ":" + juce::String ((int) sec % 60).paddedLeft ('0', 2) + " - stop playback to finish early");
     const bool stop = cancelled.load() || capture->failed() || capture->jumped() || (sawPlay && ! playing) || (len > 0 && sec >= len); if (! stop) return;
-    if (daw && daw->available()) daw->stop(); std::unique_ptr<LiveCapture> c; { const juce::SpinLock::ScopedLockType l (audioLock); std::swap (c, capture); }
+    if (daw && daw->available()) { captured = daw->sources(); daw->stop(); daw->listening (false); } std::unique_ptr<LiveCapture> c; { const juce::SpinLock::ScopedLockType l (audioLock); std::swap (c, capture); }
     auto give = [this] (const juce::String& title, const juce::String& m) { chainTo = jumpTo = -1; { const juce::ScopedLock l (textLock); statusText = title; } prog = 0; if (m.isNotEmpty() && onMessage) onMessage ("FIVE CLICK MIX", m); sendChangeMessage(); };
     if (cancelled) { give ("Cancelled - nothing was changed", {}); return; } if (c->failed()) { give ("Listening failed", "The song could not be recorded for analysis: the disk was too slow or full."); return; } if (sec < 3) { give ("Not enough heard", "Only " + juce::String (sec, 1) + " seconds were heard. Let the song play, ideally from start to end."); return; }
-    const auto pos = c->startPos() - (int64_t) std::llround (startSeconds.load() * hostRate.load()); auto audio = c->finish(); size_t i = 0; for (auto& t : session->tracks) if (t->input > 0 && i < audio.size()) { t->audio = audio[i++]; t->analysis = nullptr; t->offset = juce::jmax<int64_t> (0, pos); } structureChanged(); heardNow = true; runOne (sAnalyse);
+    const auto pos = c->startPos() - (int64_t) std::llround (startSeconds.load() * hostRate.load()); auto audio = c->finish(); size_t i = 0; for (auto& t : session->tracks) if (t->input > 0 && i < audio.size()) { t->audio = audio[i++]; t->analysis = nullptr; t->offset = juce::jmax<int64_t> (0, pos); t->liveDelay = 0; for (auto& q : captured) if (q.id == t->liveId) t->liveDelay = q.delay; } if (daw && daw->available()) syncLive (daw->sources()); structureChanged(); heardNow = true; runOne (sAnalyse);
 }
 void Controller::togglePlay() { if (session->tracks.empty() || (hosted() && hostPlaying.load())) return; engine->playing = ! engine->playing.load(); }
 

@@ -6,7 +6,8 @@ namespace fcm::plug
 juce::AudioProcessor::BusesProperties MixProcessor::buses()
 {
     auto b = BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo(), true).withOutput ("Output", juce::AudioChannelSet::stereo(), true);
-    if (juce::PluginHostType::getPluginLoadedAs() != wrapperType_AudioUnit) for (int i = 1; i <= app::kLivePairs; ++i) b = b.withInput ("Track " + juce::String (i), juce::AudioChannelSet::stereo(), true); return b;
+    const auto exe = juce::File::getSpecialLocation (juce::File::hostApplicationPath).getFileName(); // other DAWs offer one side-chain at most, and some misread the rest: they use FIVE CLICK MIX Send
+    if (juce::PluginHostType::getPluginLoadedAs() != wrapperType_AudioUnit && (exe.containsIgnoreCase ("reaper") || exe.startsWith ("FcmMix"))) for (int i = 1; i <= app::kLivePairs; ++i) b = b.withInput ("Track " + juce::String (i), juce::AudioChannelSet::stereo(), true); return b;
 }
 MixProcessor::MixProcessor() : AudioProcessor (buses())
 {
@@ -21,7 +22,7 @@ void MixProcessor::latencyChanged() { const int own = MixEngine::latencyAt (fs),
 bool MixProcessor::isBusesLayoutSupported (const BusesLayout& l) const { for (int i = 1; i < l.inputBuses.size(); ++i) if (! l.inputBuses[i].isDisabled() && l.inputBuses[i] != juce::AudioChannelSet::stereo()) return false; const auto o = l.getMainOutputChannelSet(); return o == l.getMainInputChannelSet() && (o == juce::AudioChannelSet::mono() || o == juce::AudioChannelSet::stereo()); }
 void MixProcessor::prepareToPlay (double rate, int block)
 {
-    fs = rate; L.assign ((size_t) juce::jmax (block, 4096), 0.0f); R = L; controller.hostPrepare (rate); latencyChanged(); delayNow = delay; for (auto* q : { dry, raw }) for (int c = 0; c < 2; ++c) { q[c].prepare ((int) (8 * rate) + 1); q[c].setDelay (delayNow); q[c].clear(); } gain = dbToGain (output->get()); wet = bypass->get() ? 0 : 1;
+    fs = rate; L.assign ((size_t) juce::jmax (block, 4096), 0.0f); R = L; inL.assign (4096, 0.0f); inR = inL; bridge->prepare (rate); controller.hostPrepare (rate); latencyChanged(); delayNow = delay; for (auto* q : { dry, raw }) for (int c = 0; c < 2; ++c) { q[c].prepare ((int) (8 * rate) + 1); q[c].setDelay (delayNow); q[c].clear(); } gain = dbToGain (output->get()); wet = bypass->get() ? 0 : 1;
 }
 void MixProcessor::process (juce::AudioBuffer<float>& b, bool bypassed)
 {
@@ -34,16 +35,18 @@ void MixProcessor::process (juce::AudioBuffer<float>& b, bool bypassed)
     const double tg = dbToGain (output->get()), tw = bypassed || bypass->get() ? 0 : 1, ag = 1 - std::exp (-1 / (0.01 * fs));
     for (int o = 0; o < total;)
     {
-        const int n = juce::jmin (total - o, (int) L.size(), 4096); const float* now[64]; for (int c = 0; c < 64; ++c) now[c] = live[c] ? live[c] + o : nullptr; controller.hostProcess (L.data(), R.data(), n, playing, has, sec + o / fs, any ? now : nullptr); float* x = b.getWritePointer (0, o); float* y = ch > 1 ? b.getWritePointer (1, o) : nullptr;
-        for (int i = 0; i < n; ++i) { gain += ag * (tg - gain); wet += ag * (tw - wet); const float g = (float) (gain * wet); double ul = 0, ur = 0; if (any) { for (int c = 2; c < 64; c += 2) if (now[c]) { ul += now[c][i]; ur += now[c + 1][i]; } } ul = raw[0].process (ul) * (1 - wet); ur = raw[1].process (ur) * (1 - wet); // bypass lets you compare with the unmixed tracks
+        const int n = juce::jmin (total - o, (int) L.size(), 4096); const float* now[64]; for (int c = 0; c < 64; ++c) now[c] = live[c] ? live[c] + o : nullptr; const auto at = (int64_t) std::llround ((sec + o / fs) * fs); const bool roll = playing && has; const bool sent = controller.hasLiveInputs.load() && ! any && bridge->fetch (now, n, at, roll); { const float* il = b.getReadPointer (0, o); const float* ir = ch > 1 ? b.getReadPointer (1, o) : il; const double to = bridge->input (il, ir, n, at, roll) ? 0 : 1; for (int i = 0; i < n; ++i) { open += juce::jlimit (-0.005, 0.005, to - open); if (open < 1) for (int c = 0; c < ch; ++c) b.getWritePointer (c, o)[i] *= (float) open; } }
+        controller.hostProcess (L.data(), R.data(), n, playing, has, sec + o / fs, (any || sent) ? now : nullptr); float* x = b.getWritePointer (0, o); float* y = ch > 1 ? b.getWritePointer (1, o) : nullptr;
+        for (int i = 0; i < n; ++i) { gain += ag * (tg - gain); wet += ag * (tw - wet); const float g = (float) (gain * wet); double ul = 0, ur = 0; if (any || sent) { for (int c = 2; c < 64; c += 2) if (now[c]) { ul += now[c][i]; ur += now[c + 1][i]; } } ul = raw[0].process (ul) * (1 - wet); ur = raw[1].process (ur) * (1 - wet); // bypass lets you compare with the unmixed tracks
             if (y) { x[i] = (float) (dry[0].process (x[i]) + ul) + g * L[(size_t) i]; y[i] = (float) (dry[1].process (y[i]) + ur) + g * R[(size_t) i]; } else x[i] = (float) dry[0].process (x[i]) + g * 0.5f * (L[(size_t) i] + R[(size_t) i]); }
         o += n;
     }
 }
-void MixProcessor::getStateInformation (juce::MemoryBlock& d) { juce::XmlElement x ("FiveClickMix"); x.setAttribute ("version", 1); x.setAttribute ("bypass", bypass->get()); x.setAttribute ("output", output->get()); x.setAttribute ("width", width); x.setAttribute ("height", height); x.setAttribute ("session", controller.hostState()); copyXmlToBinary (x, d); }
+void MixProcessor::getStateInformation (juce::MemoryBlock& d) { juce::XmlElement x ("FiveClickMix"); x.setAttribute ("version", 1); x.setAttribute ("bypass", bypass->get()); x.setAttribute ("output", output->get()); x.setAttribute ("width", width); x.setAttribute ("height", height); x.setAttribute ("sends", juce::JSON::toString (bridge->state(), true)); x.setAttribute ("session", controller.hostState()); copyXmlToBinary (x, d); }
 void MixProcessor::setStateInformation (const void* d, int n)
 {
-    auto x = getXmlFromBinary (d, n); if (! x || ! x->hasTagName ("FiveClickMix")) return; *bypass = x->getBoolAttribute ("bypass"); *output = (float) x->getDoubleAttribute ("output"); width = juce::jlimit (1060, 4000, x->getIntAttribute ("width", 1280)); height = juce::jlimit (740, 3000, x->getIntAttribute ("height", 820)); if (x->getStringAttribute ("session").isNotEmpty()) controller.setHostState (x->getStringAttribute ("session"));
+    auto x = getXmlFromBinary (d, n); if (! x || ! x->hasTagName ("FiveClickMix")) return; *bypass = x->getBoolAttribute ("bypass"); *output = (float) x->getDoubleAttribute ("output"); width = juce::jlimit (1060, 4000, x->getIntAttribute ("width", 1280)); height = juce::jlimit (740, 3000, x->getIntAttribute ("height", 820)); if (x->hasAttribute ("sends")) bridge->setState (juce::JSON::parse (x->getStringAttribute ("sends")));
+    if (x->getStringAttribute ("session").isNotEmpty()) controller.setHostState (x->getStringAttribute ("session"));
 }
 juce::AudioProcessorEditor* MixProcessor::createEditor() { return new MixEditor (*this); }
 

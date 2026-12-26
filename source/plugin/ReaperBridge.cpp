@@ -86,8 +86,8 @@ public:
     void play() override { cursor = a.GetCursorPosition(); a.OnStopButton(); a.SetEditCurPos (0, false, false); a.OnPlayButton(); }
     void stop() override { a.OnStopButton(); if (cursor >= 0) a.SetEditCurPos (cursor, false, false); cursor = -1; }
     double songLength() override { return a.GetProjectLength (project()); }
-    juce::String takeCommand() override { if (! available()) return {}; juce::String c (juce::CharPointer_UTF8 (a.GetExtState (kSection, "command"))); if (c.isEmpty()) return {}; const bool isMix = text (track(), kMixMark).isNotEmpty(); if ((c == "connect") == isMix && c != "connect") return {}; if (c != "connect" && ! isMix) return {}; a.SetExtState (kSection, "command", "", false); return c; }
-    void publish (const juce::String& s) override { if (available() && text (track(), kMixMark).isNotEmpty() && s != last) { last = s; a.SetExtState (kSection, "status", s.toRawUTF8(), false); } }
+    juce::String takeCommand() override { if (! available()) return {}; juce::String c (juce::CharPointer_UTF8 (a.GetExtState (kSection, "command"))); if (c.isEmpty()) return {}; const bool isMix = anyTrack || text (track(), kMixMark).isNotEmpty(); if (c != "connect" && ! isMix) return {}; a.SetExtState (kSection, "command", "", false); return c; }
+    void publish (const juce::String& s) override { if (available() && (anyTrack || text (track(), kMixMark).isNotEmpty()) && s != last) { last = s; a.SetExtState (kSection, "status", s.toRawUTF8(), false); } }
     juce::String handoverDirection() override { if (! available() || text (track(), kMixMark).isEmpty()) return {}; juce::String d (juce::CharPointer_UTF8 (a.GetExtState (kSection, "direction"))); if (d.isNotEmpty()) a.SetExtState (kSection, "direction", "", false); return d; }
 private:
     MediaTrack* track() const { return host ? static_cast<MediaTrack*> (host->getReaperParent (1)) : nullptr; } ReaProject* project() const { return static_cast<ReaProject*> (host->getReaperParent (3)); }
@@ -106,8 +106,9 @@ private:
         }
         return v;
     }
-    reaper::IReaperHostApplication* host = nullptr; Api a; double cursor = -1; juce::String last;
+    reaper::IReaperHostApplication* host = nullptr; Api a; double cursor = -1; const bool anyTrack = juce::SystemStats::getEnvironmentVariable ("FCM_DAW", "") == "sends"; // test only
+    juce::String last;
 };
 }
-std::unique_ptr<DawBridge> makeDawBridge() { return std::make_unique<ReaperBridge>(); }
+std::unique_ptr<DawBridge> makeReaperBridge() { return std::make_unique<ReaperBridge>(); }
 }

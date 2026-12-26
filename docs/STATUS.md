@@ -1,6 +1,6 @@
 # Status
 
-Version 0.5, 25 December 2026. Graphic EQs and EQs with nameless knobs can be set too; your plug-ins take the place of the built-in EQ and compressor panels. New: load your own VST3 plug-ins into every channel, and let the five steps mix with your EQ and compressor.
+Version 0.6, 25 December 2026. New: FIVE CLICK MIX Send connects tracks in Studio One and other DAWs. Graphic EQs and EQs with nameless knobs can be set too; your plug-ins take the place of the built-in EQ and compressor panels. New: load your own VST3 plug-ins into every channel, and let the five steps mix with your EQ and compressor.
 
 ## Working, with DSP, controls, saving and automated tests
 
@@ -28,7 +28,7 @@ Version 0.5, 25 December 2026. Graphic EQs and EQs with nameless knobs can be se
 - 100 tracks at 48 kHz (EQ and compressor on all, saturation on a third) used 54 to 59 % of the real-time budget on average with one helper thread on the Linux, Mac and Windows build machines, and 84 to 95 % without. The Mac build machine had single blocks at 168 %, which would be an audible dropout at a 512-sample buffer. Older dual-core Macs will manage fewer tracks.
 - Saturation at 176.4 and 192 kHz runs without extra oversampling.
 - Builds are not signed with an Apple or Microsoft certificate, so both systems warn on first start.
-- Live connection exists for REAPER only (VST3). Other DAWs can use exported files or the Strip plug-in. The automated REAPER test runs on Linux, not on a Mac.
+- Studio One itself has not been run by the automated tests. The Send connection is tested in a simulated DAW (three ways of reporting time, track delays, loops, jumps, reopening) and in a real REAPER whose routing API is ignored. The REAPER tests run on Linux, not on a Mac.
 - Connected tracks get about 10 ms of extra latency while monitoring through the mix.
 - One instance mixes up to 31 live tracks.
 - macOS 10.13 is the build target. It has not been run on a machine that old.

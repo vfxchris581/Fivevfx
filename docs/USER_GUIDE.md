@@ -52,6 +52,26 @@ WAV 16/24/32-bit, AIFF or FLAC, at the session rate or 44.1 to 192 kHz, optional
 - After a big change in the parts or sounds, press **Analyze** again.
 - Scripts can drive it: `reaper.SetExtState("FiveClickMix", "command", "connect", false)`, also `run`, `analyze`, `build`, `mix`, `finalize`, `disconnect`. Progress is in the `status` key.
 
+### Studio One, Fender Studio Pro and other DAWs: mix the tracks in your song
+
+1. Put **FIVE CLICK MIX** on the main output, as the first effect.
+2. Put **FIVE CLICK MIX Send** on every track you want to mix, as the *last* effect. Add it once, then drag it from that channel onto the others. The tracks appear in FIVE CLICK MIX by themselves. Send tracks, not the buses they feed.
+3. Choose a direction and press *Run all steps*, then start playback from the beginning. Stop at the end (or earlier); the mix is then built.
+
+Once connected, a track is mixed in FIVE CLICK MIX and its Send outputs silence. Leave channel faders up and tracks unmuted: their level no longer matters, but at the start of playback each Send puts a very short test signal on its track so that FIVE CLICK MIX can measure the DAW's delays. A muted track cannot be measured, and FIVE CLICK MIX tells you so. Effects and sends *after* the Send get no sound. Up to 31 tracks.
+
+*File > Disconnect* or removing FIVE CLICK MIX returns the tracks to normal playback.
+
+| Version | What works |
+|---|---|
+| Studio One Professional / Pro, Fender Studio Pro 8 (64-bit) | VST3, and Audio Unit on Mac |
+| Studio One Artist 5 and newer | VST3 |
+| Studio One Artist 4 and older | Only with PreSonus' VST/AU add-on |
+| Studio One Prime | No third-party plug-ins: use the FIVE CLICK MIX application with exported tracks |
+| 32-bit versions | Not possible |
+
+If tracks fall silent in Studio One 5.4 or newer, switch off *Plug-in Nap* in the Performance Monitor.
+
 ### Any DAW: mix exported files
 
 1. Insert **FIVE CLICK MIX** on an empty audio or aux track.

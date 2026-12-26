@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Oldest supported macOS (ignored elsewhere)")
-project(FiveClickMix VERSION 0.5.0 LANGUAGES C CXX)
+project(FiveClickMix VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -86,9 +86,17 @@ if(FCM_BUILD_APPS)
         VERSION ${PROJECT_VERSION} PLUGIN_MANUFACTURER_CODE Vfxa PLUGIN_CODE Fcmx FORMATS ${FCM_FORMATS}
         VST3_CATEGORIES Fx Mastering AU_MAIN_TYPE kAudioUnitType_Effect COPY_PLUGIN_AFTER_BUILD FALSE)
     target_include_directories(FiveClickMixPlugin PRIVATE ${JUCE_SOURCE_DIR}/modules/juce_audio_processors/format_types/VST3_SDK)
-    target_sources(FiveClickMixPlugin PRIVATE source/plugin/ReaperBridge.cpp source/plugin/MixEntry.cpp source/plugin/MixProcessor.cpp ${FCM_APP} ${FCM_UI})
+    target_sources(FiveClickMixPlugin PRIVATE source/plugin/ReaperBridge.cpp source/plugin/Bridges.cpp source/plugin/SendBridge.cpp source/plugin/Hub.cpp source/plugin/MixEntry.cpp source/plugin/MixProcessor.cpp ${FCM_APP} ${FCM_UI})
     target_compile_definitions(FiveClickMixPlugin PUBLIC ${FCM_DEFS} JUCE_VST3_CAN_REPLACE_VST2=0)
     target_link_libraries(FiveClickMixPlugin PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
+
+    # hands one track to the full plug-in, for DAWs that cannot route tracks into it
+    juce_add_plugin(FiveClickMixSend PRODUCT_NAME "FIVE CLICK MIX Send" COMPANY_NAME "VFX Audio" BUNDLE_ID com.vfxaudio.fiveclickmixsend
+        VERSION ${PROJECT_VERSION} PLUGIN_MANUFACTURER_CODE Vfxa PLUGIN_CODE Fcmd FORMATS ${FCM_FORMATS}
+        VST3_CATEGORIES Fx Tools AU_MAIN_TYPE kAudioUnitType_Effect COPY_PLUGIN_AFTER_BUILD FALSE)
+    target_sources(FiveClickMixSend PRIVATE source/plugin/SendEntry.cpp source/plugin/SendProcessor.cpp source/plugin/Hub.cpp source/ui/Theme.cpp)
+    target_compile_definitions(FiveClickMixSend PUBLIC ${FCM_DEFS} JUCE_VST3_CAN_REPLACE_VST2=0)
+    target_link_libraries(FiveClickMixSend PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
 
     option(FCM_BUILD_APP_CHECK "Build the headless application check" ON)
     if(FCM_BUILD_TESTS AND FCM_BUILD_APP_CHECK)
@@ -105,6 +113,13 @@ if(FCM_BUILD_APPS)
         target_compile_definitions(FcmMixPluginCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_PLUGINHOST_VST3=1
             JUCE_MODAL_LOOPS_PERMITTED=1 FCM_VERSION="${PROJECT_VERSION}")
         target_link_libraries(FcmMixPluginCheck PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
+
+        juce_add_console_app(FcmSendCheck PRODUCT_NAME "FcmSendCheck")
+        target_sources(FcmSendCheck PRIVATE tests/SendCheck.cpp source/plugin/MixProcessor.cpp source/plugin/SendBridge.cpp source/plugin/SendProcessor.cpp source/plugin/Hub.cpp ${FCM_APP} ${FCM_UI})
+        target_include_directories(FcmSendCheck PRIVATE tests)
+        target_compile_definitions(FcmSendCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_PLUGINHOST_VST3=1
+            JUCE_MODAL_LOOPS_PERMITTED=1 FCM_VERSION="${PROJECT_VERSION}")
+        target_link_libraries(FcmSendCheck PRIVATE fcm_core ${FCM_JUCE_LIBS} PUBLIC juce::juce_recommended_config_flags)
 
         juce_add_console_app(FcmInsertCheck PRODUCT_NAME "FcmInsertCheck")
         target_sources(FcmInsertCheck PRIVATE tests/InsertCheck.cpp source/plugin/MixProcessor.cpp ${FCM_APP} ${FCM_UI})

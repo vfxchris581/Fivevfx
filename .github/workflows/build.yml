@@ -32,11 +32,13 @@ jobs:
           xvfb-run -a ./build/FcmPluginCheck_artefacts/Release/FcmPluginCheck ui-check
           xvfb-run -a ./build/FcmMixPluginCheck_artefacts/Release/FcmMixPluginCheck ui-check
           tests/with_screen.sh ./build/FcmInsertCheck_artefacts/Release/FcmInsertCheck ui-check
+          tests/with_screen.sh ./build/FcmSendCheck_artefacts/Release/FcmSendCheck ui-check
       - name: pluginval, strictness 10
         run: |
           curl -sSfLo pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip && unzip -q pv.zip
           xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process --validate "build/FiveClickMixStrip_artefacts/Release/VST3/FIVE CLICK MIX Strip.vst3"
           xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process --validate "build/FiveClickMixPlugin_artefacts/Release/VST3/FIVE CLICK MIX.vst3"
+          xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process --validate "build/FiveClickMixSend_artefacts/Release/VST3/FIVE CLICK MIX Send.vst3"
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -61,6 +63,7 @@ jobs:
           ./build/FcmPluginCheck_artefacts/Release/FcmPluginCheck ui-check
           ./build/FcmMixPluginCheck_artefacts/Release/FcmMixPluginCheck ui-check
           ./build/FcmInsertCheck_artefacts/Release/FcmInsertCheck ui-check
+          ./build/FcmSendCheck_artefacts/Release/FcmSendCheck ui-check
       - name: DSP tests on the Intel half of the binary (Rosetta)
         run: |
           softwareupdate --install-rosetta --agree-to-license || true
@@ -73,17 +76,21 @@ jobs:
           mkdir -p ~/Library/Audio/Plug-Ins/Components
           cp -R "build/FiveClickMixStrip_artefacts/Release/AU/FIVE CLICK MIX Strip.component" ~/Library/Audio/Plug-Ins/Components/
           cp -R "build/FiveClickMixPlugin_artefacts/Release/AU/FIVE CLICK MIX.component" ~/Library/Audio/Plug-Ins/Components/
+          cp -R "build/FiveClickMixSend_artefacts/Release/AU/FIVE CLICK MIX Send.component" ~/Library/Audio/Plug-Ins/Components/
           codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/Components/"FIVE CLICK MIX Strip.component"
           codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/Components/"FIVE CLICK MIX.component"
+          codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/Components/"FIVE CLICK MIX Send.component"
           killall -9 AudioComponentRegistrar || true
           sleep 3
           auval -v aufx Fcms Vfxa
           auval -v aufx Fcmx Vfxa
+          auval -v aufx Fcmd Vfxa
       - name: pluginval, strictness 8
         run: |
           curl -sSfLo pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip && unzip -q pv.zip
           ./pluginval.app/Contents/MacOS/pluginval --strictness-level 8 --validate-in-process --validate "build/FiveClickMixStrip_artefacts/Release/VST3/FIVE CLICK MIX Strip.vst3"
           ./pluginval.app/Contents/MacOS/pluginval --strictness-level 8 --validate-in-process --validate "build/FiveClickMixPlugin_artefacts/Release/VST3/FIVE CLICK MIX.vst3"
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 8 --validate-in-process --validate "build/FiveClickMixSend_artefacts/Release/VST3/FIVE CLICK MIX Send.vst3"
       - name: DMG
         run: |
           V=$(sed -nE 's/^project\(FiveClickMix VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
@@ -115,12 +122,13 @@ jobs:
           ./build/FcmPluginCheck_artefacts/Release/FcmPluginCheck.exe ui-check
           ./build/FcmMixPluginCheck_artefacts/Release/FcmMixPluginCheck.exe ui-check
           ./build/FcmInsertCheck_artefacts/Release/FcmInsertCheck.exe ui-check
+          ./build/FcmSendCheck_artefacts/Release/FcmSendCheck.exe ui-check
       - name: pluginval, strictness 8
         shell: pwsh
         run: |
           Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pv.zip
           Expand-Archive pv.zip -DestinationPath pv
-          foreach ($x in "FiveClickMixStrip_artefacts\Release\VST3\FIVE CLICK MIX Strip","FiveClickMixPlugin_artefacts\Release\VST3\FIVE CLICK MIX") {
+          foreach ($x in "FiveClickMixStrip_artefacts\Release\VST3\FIVE CLICK MIX Strip","FiveClickMixPlugin_artefacts\Release\VST3\FIVE CLICK MIX","FiveClickMixSend_artefacts\Release\VST3\FIVE CLICK MIX Send") {
             $p = Start-Process pv\pluginval.exe -ArgumentList "--strictness-level 8 --validate-in-process --output-dir pvlog --validate `"build\$x.vst3`"" -Wait -PassThru -NoNewWindow
             Get-ChildItem pvlog -ErrorAction SilentlyContinue | Get-Content -Tail 15
             if ($p.ExitCode -ne 0) { throw "pluginval exit code $($p.ExitCode) for $x" }
@@ -137,7 +145,7 @@ jobs:
           Start-Process $s -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
           $app = "$env:ProgramFiles\VFX Audio\FIVE CLICK MIX\FIVE CLICK MIX.exe"
           if (-not (Test-Path $app)) { throw "app missing after install" }
-          foreach ($x in "FIVE CLICK MIX Strip","FIVE CLICK MIX") { if (-not (Test-Path "$env:CommonProgramFiles\VST3\$x.vst3")) { throw "$x.vst3 missing after install" } }
+          foreach ($x in "FIVE CLICK MIX Strip","FIVE CLICK MIX","FIVE CLICK MIX Send") { if (-not (Test-Path "$env:CommonProgramFiles\VST3\$x.vst3")) { throw "$x.vst3 missing after install" } }
           $p = Start-Process $app -PassThru; Start-Sleep 8; if ($p.HasExited) { throw "installed app exited with $($p.ExitCode)" }; Stop-Process $p
       - uses: actions/upload-artifact@v5
         with:
