@@ -1,6 +1,6 @@
 # Status
 
-Version 0.4, 25 December 2026. New: load your own VST3 plug-ins into every channel, and let the five steps mix with your EQ and compressor.
+Version 0.5, 25 December 2026. Graphic EQs and EQs with nameless knobs can be set too; your plug-ins take the place of the built-in EQ and compressor panels. New: load your own VST3 plug-ins into every channel, and let the five steps mix with your EQ and compressor.
 
 ## Working, with DSP, controls, saving and automated tests
 
@@ -18,7 +18,7 @@ Version 0.4, 25 December 2026. New: load your own VST3 plug-ins into every chann
 
 ## Limits you should know
 
-- Mixing with a plug-in needs an EQ with readable frequency and gain knobs, or a compressor with one threshold, input or amount knob. FIVE CLICK MIX tries each plug-in when you choose it and says so if it cannot. Commercial plug-ins (FabFilter, Waves, SSL, UAD...) have not been tested here.
+- Mixing with a plug-in needs an EQ whose knobs other programs can see (parametric, graphic, or nameless knobs found by measuring), or a compressor with one threshold, input or amount knob. FIVE CLICK MIX tries each plug-in when you choose it and says so if it cannot. Commercial plug-ins (FabFilter, Waves, SSL, UAD...) have not been tested here.
 - Only EQ and compressor are set automatically. De-essers, gates, saturation, reverbs and multiband compressors can be loaded, and you set them. EQ bands that react to the music stay with the built-in EQ.
 - Hosted plug-ins run inside the DAW's process: one that crashes takes the DAW with it, and is left out the next time. Each is loaded twice (one copy for measuring and exporting), which doubles its memory.
 - Intel-only plug-ins do not load in a DAW running natively on Apple Silicon. Instruments and Audio Units are not accepted in the slots.

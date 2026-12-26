@@ -100,7 +100,15 @@ public:
     HostedPlugin& owner;
 };
 HostedPlugin::HostedPlugin (std::unique_ptr<juce::AudioPluginInstance> p, juce::PluginDescription d, std::shared_ptr<Transport> t, bool off) : desc (std::move (d)), inst (std::move (p)), offline (off) { head.tr = std::move (t); inst->setPlayHead (&head); inst->addListener (this);
-    static std::map<juce::String, std::shared_ptr<const ControlMap>> known; auto& m = known[desc.createIdentifierString() + desc.version]; if (! m) m = std::make_shared<ControlMap> (readControls (*inst)); map = m; }
+    readNames(); }
+/** Message thread. */
+void HostedPlugin::readNames()
+{
+    juce::String n = desc.createIdentifierString() + desc.version; for (auto* p : inst->getParameters()) n << '|' << p->getName (64); if (map && n == names) return; names = n; static std::map<juce::String, std::shared_ptr<const ControlMap>> known; auto& m = known[juce::String::toHexString (n.hashCode64())]; if (! m) m = std::make_shared<ControlMap> (readControls (*inst)); map = m;
+}
+static juce::CriticalSection learnLock; static std::map<juce::String, std::vector<ControlMap::Band>> learnt;
+std::vector<ControlMap::Band> HostedPlugin::learned() const { const juce::ScopedLock l (learnLock); const auto i = learnt.find (names); return i == learnt.end() ? std::vector<ControlMap::Band>() : i->second; }
+void HostedPlugin::learn (std::vector<ControlMap::Band> b) { const juce::ScopedLock l (learnLock); learnt[names] = std::move (b); }
 void HostedPlugin::openWindow() { if (window) window->toFront (true); else window = std::make_unique<Window> (*this); }
 
 void HostedPlugin::closeWindow() { window.reset(); }
@@ -139,8 +147,8 @@ void HostedPlugin::process (double* L, double* R, int n, int64_t pos, bool playi
 }
 juce::String HostedPlugin::updateTwin()
 {
-    juce::String err; if (! twin) twin = create (desc, fs, head.tr, err, true); if (! twin) return err.isEmpty() ? juce::String ("unknown error") : err; twin->on = on.load(); juce::MemoryBlock m; inst->getStateInformation (m); if (m.getSize() > 0) twin->inst->setStateInformation (m.getData(), (int) m.getSize());
-    if (std::abs (twin->fs - fs) > 0.5) twin->prepare (fs, block); else twin->refresh(); return {};
+    juce::String err; if (! twin) twin = create (desc, fs, head.tr, err, true); if (! twin) return err.isEmpty() ? juce::String ("unknown error") : err; readNames(); twin->on = on.load(); juce::MemoryBlock m; inst->getStateInformation (m); if (m.getSize() > 0) twin->inst->setStateInformation (m.getData(), (int) m.getSize());
+    if (std::abs (twin->fs - fs) > 0.5) twin->prepare (fs, block); else twin->refresh(); twin->readNames(); if (twin->names != names) { twin->names = names; twin->map = map; } return {};
 }
 
 // ---- knobs ----
@@ -163,6 +171,9 @@ static std::vector<double> scale (juce::AudioProcessorParameter& p, Unit u)
     if (hi - lo < 1e-6) return {}; if (u == Unit::hz && ! named) { if (hi <= 30 && lo < 20) for (auto& x : v) x *= 1000; else if (hi < 100) return {}; } if (u == Unit::ms && ! named) return {}; if (u == Unit::ratio && (hi < 1.5 || hi > 1000.5 || lo < 0)) return {}; if (u == Unit::db && (lo > 0.01 || hi < -0.01)) return {};
     int up = 0, down = 0; for (size_t i = 1; i < v.size(); ++i) { up += v[i] > v[i - 1]; down += v[i] < v[i - 1]; } return juce::jmin (up, down) > 2 ? std::vector<double>() : v; // a scale runs one way
 }
+std::vector<int> HostedPlugin::unnamedKnobs() const { std::vector<int> v; auto& a = inst->getParameters(); for (int i = 0; i < a.size() && v.size() < 160; ++i) { const int n = a[i]->getNumSteps(); const auto t = a[i]->getName (64).toLowerCase(); if (! skipped (*a[i]) && ! a[i]->isDiscrete() && (n < 2 || n > 8) && ! t.contains ("midi") && ! t.contains ("cc ") && ! t.contains ("bypass")) v.push_back (i); } return v; }
+/** "80Hz", "1.5 kHz Gain", "Band 2k": the frequency in a knob's name, 0 if none. */
+static double hzInName (const juce::String& name) { const auto t = name.toLowerCase(); for (int i = 0; i < t.length(); ++i) if (juce::CharacterFunctions::isDigit (t[i]) && (i == 0 || (! juce::CharacterFunctions::isDigit (t[i - 1]) && t[i - 1] != '.'))) { int e = i; while (e < t.length() && (juce::CharacterFunctions::isDigit (t[e]) || t[e] == '.')) ++e; const double v = t.substring (i, e).getDoubleValue(); const auto u = t.substring (e).trimStart(); double hz = 0; if (u.startsWith ("khz")) hz = v * 1000; else if (u.startsWith ("hz")) hz = v; else if (u.startsWithChar ('k') && (u.length() == 1 || ! juce::CharacterFunctions::isLetter (u[1]))) hz = v * 1000; if (hz >= 16 && hz <= 24000) return hz; } return 0; }
 static juce::StringArray words (const juce::String& name) { juce::String s; juce::juce_wchar was = 0; for (auto c : name) { const bool d = juce::CharacterFunctions::isDigit (c), l = juce::CharacterFunctions::isLetter (c); if (! d && ! l) s << ' '; else { if ((d && juce::CharacterFunctions::isLetter (was)) || (l && juce::CharacterFunctions::isDigit (was)) || (juce::CharacterFunctions::isUpperCase (c) && juce::CharacterFunctions::isLowerCase (was))) s << ' '; s << juce::String::charToString (c).toLowerCase(); } was = c; } auto a = juce::StringArray::fromTokens (s, " ", ""); a.removeEmptyStrings(); return a; }
 ControlMap readControls (juce::AudioPluginInstance& inst)
 {
@@ -181,6 +192,10 @@ ControlMap readControls (juce::AudioPluginInstance& inst)
         if (r.type >= 0) { b.type = { r.type, {}, {} }; for (int i = 0; i <= 64; ++i) { const auto t = P[r.type]->getText (i / 64.0f, 64).toLowerCase().removeCharacters (" -_"); auto mark = [&] (int q, bool yes) { if (yes && b.typeAt[q] < 0) { int e = i; while (e < 64 && P[r.type]->getText ((e + 1) / 64.0f, 64).toLowerCase().removeCharacters (" -_") == t) ++e; b.typeAt[q] = (i + e) / 128.0; } }; mark (0, t.contains ("bell") || t.contains ("peak")); mark (1, t.contains ("loshelf") || t.contains ("lowshelf")); mark (2, t.contains ("hishelf") || t.contains ("highshelf")); } }
         if (const auto o = other (k); o.isNotEmpty() && bands.count (o)) { const auto z = bands[o]; auto mir = [] (Control& c, int i) { if (c.index >= 0 && i >= 0) c.mirrors.push_back (i); }; mir (b.freq, z.f); mir (b.gain, z.g); mir (b.q, z.q); mir (b.on, z.on); mir (b.type, z.type); } m.bands.push_back (b);
     }
+    // ---- graphic EQ: gain knobs named after their frequency ----
+    { std::vector<ControlMap::Band> g; auto stem = [] (const juce::String& n) { return n.initialSectionNotContaining ("0123456789"); }; juce::StringArray stems; for (auto* q : P) if (const auto n = q->getName (128); hzInName (n) > 0 && stem (n).isNotEmpty()) stems.addIfNotAlreadyThere (stem (n));
+      for (int i = 0; i < P.size(); ++i) { if (skipped (*P[i])) continue; const auto n = P[i]->getName (128); double hz = hzInName (n); if (hz <= 0 && stems.contains (stem (n))) { const auto rest = n.substring (stem (n).length()); if (rest.containsOnly ("0123456789.") && rest.getDoubleValue() >= 16) hz = rest.getDoubleValue(); } // "Gain 630" next to "Gain 1K"
+        if (hz <= 0 || any (words (n), { "freq", "frequency", "q", "threshold", "ratio", "attack", "release", "range", "solo", "on", "pass", "cut", "crossover" })) continue; ControlMap::Band b; b.fixedHz = hz; b.name = n.toStdString(); b.gain = { i, scale (*P[i], Unit::db), {} }; if (b.gain.units.empty()) continue; bool twice = false; for (auto& q : g) if (std::abs (q.fixedHz - hz) < 0.01 * hz) { q.gain.mirrors.push_back (i); twice = true; break; } if (! twice) g.push_back (b); } if (g.size() >= 2) for (auto& b : g) m.bands.push_back (b); }
     // ---- compressor ----
     struct Cand { int i; juce::StringArray w; }; auto find = [&] (std::initializer_list<const char*> l) { std::vector<Cand> v; for (int i = 0; i < P.size(); ++i) { if (skipped (*P[i])) continue; auto w = words (P[i]->getName (128)); if (any (w, { "gate", "expander", "expand", "exp", "limiter", "limit", "clip", "clipper", "sidechain", "sc", "key", "lookahead", "eq", "dyn", "dynamic", "duck", "ducker", "deesser", "ess", "multiband", "mb", "de", "upward", "band", "low", "mid", "high", "transient" })) continue; if (any (w, l)) v.push_back ({ i, w }); } const bool comp = std::any_of (v.begin(), v.end(), [&] (auto& c) { return any (c.w, { "comp", "compressor" }); }); if (comp) v.erase (std::remove_if (v.begin(), v.end(), [&] (auto& c) { return ! any (c.w, { "comp", "compressor" }); }), v.end()); std::stable_sort (v.begin(), v.end(), [] (auto& a, auto& b) { return a.w.size() < b.w.size(); }); return v; };
     auto take = [&] (const std::vector<Cand>& v, Unit u, Control& c) { if (v.empty()) return; c.index = v[0].i; c.units = scale (*P[c.index], u); if (v.size() == 2 && v[0].w.size() == v[1].w.size() && (any (v[0].w, { "l", "left", "a", "1" }) && any (v[1].w, { "r", "right", "b", "2" }))) c.mirrors.push_back (v[1].i); };

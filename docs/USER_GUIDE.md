@@ -25,6 +25,10 @@ Pick the musical direction before Build. **Run all steps** does 2 to 5 in one go
 
 **Single plug-ins.** The *YOUR PLUGINS* row shows six slots for the selected channel, after the built-in strip and before the fader. Click *+ Add plugin*, choose one, and say what it does: add to the built-in tools, or replace one of them. Click a slot to open the plug-in, the dot to switch it on or off, the arrow for more (job, who sets its knobs, move, copy to every track, replace, remove). After changing a plug-in by hand, run Mix and Finalize again to rebalance the levels.
 
+Your plug-in takes the place of the built-in EQ or compressor panel and shows what was set. While it is not set yet, or cannot be, a notice says that the built-in tool is still working and why; *Use mine, I'll set it* hands the job to your plug-in with your own settings. With several EQs on a channel the first cuts and the next boosts; several compressors share the compression.
+
+**Plug-ins that hide their knobs (Helix and similar).** Add your EQ or compressor block, right-click each of its knobs and choose *Automation*. Set the slot's job to EQ or compressor and press Build. To use the same setup everywhere, choose *Copy to every track* in the slot's menu before pressing Build. Not tested with Helix itself.
+
 Build sets the plug-ins again from scratch. To keep your own knob settings, choose *I set its knobs* in the slot's menu or lock the track.
 
 ## Export

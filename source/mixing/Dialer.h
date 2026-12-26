@@ -6,7 +6,7 @@
 
 namespace fcm
 {
-struct DialResult { bool ok = false; std::string text; };
+struct DialResult { bool ok = false; std::string text; double achieved = 0; /* compressor: dB */ double color = 0; /* EQ: how far from flat it is by itself, dB */ };
 /** Makes the plug-in's measured frequency response equal the strip's static EQ bands. */
 DialResult dialEq (InsertProcessor& plug, const ParamSet& strip, double fs);
 struct CompGoal { double ratio = 3, attackMs = 10, releaseMs = 120, reductionDb = 3; };

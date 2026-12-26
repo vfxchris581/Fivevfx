@@ -77,6 +77,7 @@ class StripEditor::Module : public juce::Component
 public:
     Module (ParamTarget& pt, juce::String t, std::vector<int> ids, std::function<float()> gr) : title (std::move (t)), meter (std::move (gr))
     {
+        setName (title);
         const auto& l = pt.params().layout(); onId = -1; const bool strip = &l == &sp::layout(); for (int i : ids) { if (onId < 0 && l[(size_t) i].kind == PKind::toggle && i == ids.front()) { onId = i; sw = std::make_unique<ParamControl> (pt, i, title); addAndMakeVisible (*sw); continue; } addAndMakeVisible (ctl.add (new ParamControl (pt, i, ! strip ? juce::String (l[(size_t) i].id == "lim_tp" ? "dBTP" : "") : i == sp::phase ? "Invert" : i == sp::compAuto ? "Auto" : i == sp::compRms ? "RMS" : juce::String()))); }
     }
     int width() const { return juce::jmax (150, ((ctl.size() + 1) / 2) * 74 + 16) + (meter ? 14 : 0); }
@@ -94,6 +95,26 @@ juce::File StripEditor::presetDir() { auto d = juce::File::getSpecialLocation (j
    #endif
     "FIVE CLICK MIX/Strip Presets"); d.createDirectory(); return d; }
 
+class StripEditor::Cover : public juce::Component
+{
+public:
+    Cover (int w, Guest q) : which (w), g (std::move (q))
+    {
+        addAndMakeVisible (open); open.setButtonText ("Open " + g.name); open.onClick = [this] { if (g.open) g.open(); }; if (! g.active) { addAndMakeVisible (insist); insist.setButtonText ("Use mine, I'll set it"); insist.onClick = [this] { if (g.insist) { auto f = g.insist; juce::MessageManager::callAsync (f); } }; }
+    }
+    void paint (juce::Graphics& c) override
+    {
+        auto r = getLocalBounds().toFloat(); c.setColour (g.active ? col::panel : juce::Colour (0xff3a2a12)); c.fillRoundedRectangle (r, 5); c.setColour (col::accent); c.drawRoundedRectangle (r.reduced (0.5f), 5, 1); auto t = getLocalBounds().reduced (12, 8); if (g.active) t.removeFromBottom (36); else t.removeFromRight (which ? 0 : 330); const juce::String tool = which ? "compressor" : "EQ";
+        if (g.active) { c.setColour (col::accent); c.setFont (font (12, true)); c.drawText (which ? "YOUR COMPRESSOR" : "YOUR EQ", t.removeFromTop (18), juce::Justification::centredLeft); c.setColour (col::text); c.setFont (font (18, true)); c.drawFittedText (g.name, t.removeFromTop (26), juce::Justification::centredLeft, 1); t.removeFromTop (4); c.setColour (col::dim); c.setFont (font (13)); c.drawFittedText (g.text, t, juce::Justification::topLeft, 8); }
+        else { c.setColour (col::text); c.setFont (font (12.5f)); c.drawFittedText ("The built-in " + tool + " is still working. " + g.name + ": " + g.text, t, juce::Justification::centredLeft, which ? 7 : 3); }
+    }
+    void resized() override { auto r = getLocalBounds().reduced (10, 8); if (g.active) { open.setBounds (r.removeFromBottom (30).removeFromLeft (juce::jmin (r.getWidth(), 260))); return; } if (which) { auto b = r.removeFromBottom (28); open.setBounds (b.removeFromLeft (b.getWidth() / 2).reduced (2, 0)); insist.setBounds (b.reduced (2, 0)); } else { insist.setBounds (r.removeFromRight (150).withSizeKeepingCentre (150, 28)); r.removeFromRight (6); open.setBounds (r.removeFromRight (160).withSizeKeepingCentre (160, 28)); } }
+    const int which; const Guest g; juce::TextButton open, insist;
+};
+void StripEditor::setGuest (int w, const Guest& q)
+{
+    if (cover[w] ? cover[w]->g == q : q.name.isEmpty()) return; cover[w].reset(); if (q.name.isNotEmpty()) { cover[w] = std::make_unique<Cover> (w, q); if (w) holder.addAndMakeVisible (*cover[w]); else addAndMakeVisible (*cover[w]); } const bool shown = ! (cover[0] && cover[0]->g.active); eq->setVisible (shown); for (auto* c : bandCtl) c->setVisible (shown); for (auto* b : bandBtn) b->setVisible (shown); io[0]->setVisible (shown); resized();
+}
 StripEditor::StripEditor (std::unique_ptr<ParamTarget> t, double fs, StripMeters* m, juce::Colour a, juce::String ti, std::vector<std::pair<std::unique_ptr<ParamTarget>, juce::String>> ex, bool exFirst) : target (std::move (t)), extra (std::move (ex)), meters (m), accent (a), title (std::move (ti))
 {
     eq = std::make_unique<EqGraph> (*target, fs); addAndMakeVisible (*eq); eq->onSelect = [this] (int b) { selectBand (b); }; for (auto f : { sp::eOn, sp::eType, sp::eRoute, sp::eFreq, sp::eGain, sp::eQ, sp::eDynOn, sp::eDynThr, sp::eDynRange, sp::eDynAtt, sp::eDynRel }) { static const char* n[] = { "Band on", "Type", "Freq", "Gain", "Q", "Channel", "Dynamic", "Threshold", "Range", "Attack", "Release" }; addAndMakeVisible (bandCtl.add (new ParamControl (*target, sp::eq (0, f), n[f]))); }
@@ -114,6 +135,7 @@ void StripEditor::resized()
     auto r = getLocalBounds().reduced (6); auto h = r.removeFromTop (26); presets.setBounds (h.removeFromRight (84).reduced (0, 1)); h.removeFromRight (8); io[0]->setBounds (h.removeFromRight (70)); r.removeFromTop (4); auto mod = r.removeFromBottom (juce::jlimit (176, 230, r.getHeight() * 50 / 100)); view.setBounds (mod); int x = 0; for (auto* m : modules) { m->setBounds (x, 0, m->width(), mod.getHeight() - 10); x += m->width() + 4; } holder.setSize (x, mod.getHeight() - 10); r.removeFromBottom (4);
     auto side = r.removeFromRight (juce::jlimit (380, 460, r.getWidth() * 38 / 100)); eq->setBounds (r.withTrimmedRight (6)); auto bb = side.removeFromTop (22); const int bw = bb.getWidth() / kEqBands; for (auto* b : bandBtn) b->setBounds (bb.removeFromLeft (bw).reduced (1, 0)); side.removeFromTop (3);
     auto row = side.removeFromTop (38); const int w4 = side.getWidth() / 4; for (int i : { 0, 1, 2, 6 }) bandCtl[i]->setBounds (row.removeFromLeft (w4).reduced (2, 0)); side.removeFromTop (3); row = side.removeFromTop (juce::jmin (96, side.getHeight())); const int w7 = side.getWidth() / 7; for (int i : { 3, 4, 5, 7, 8, 9, 10 }) bandCtl[i]->setBounds (row.removeFromLeft (w7).reduced (1, 0));
+    if (cover[0]) { const auto all = eq->getBounds().withRight (getWidth() - 6); cover[0]->setBounds (cover[0]->g.active ? all : all.withHeight (56)); cover[0]->toFront (false); } if (cover[1]) for (auto* m : modules) if (m->getName() == "Compressor") { cover[1]->setBounds (m->getBounds()); cover[1]->toFront (false); }
 }
 void StripEditor::loadPreset (const juce::var& v) { ParamSet p (sp::layout()); varToParams (v, p); target->begin (-1); for (int i = 0; i < p.size(); ++i) if (i != sp::phase && i != sp::trim) target->set (i, p.get (i)); target->end (-1); }
 void StripEditor::presetMenu()

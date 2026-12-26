@@ -51,8 +51,11 @@ public:
     StripEditor (std::unique_ptr<ParamTarget> t, double sampleRate, StripMeters* m, juce::Colour accent, juce::String title, std::vector<std::pair<std::unique_ptr<ParamTarget>, juce::String>> extras = {}, bool extrasFirst = true); ~StripEditor() override;
     EqGraph& graph() { return *eq; } void resized() override; void paint (juce::Graphics&) override;
     static juce::File presetDir();
+    /** Covers the EQ (0) or compressor (1) with the user's own plug-in. active: it does the job; otherwise a notice above the built-in tool that still works. */
+    struct Guest { juce::String name, text; bool active = false; std::function<void()> open, insist; bool operator== (const Guest& o) const { return name == o.name && text == o.text && active == o.active; } };
+    void setGuest (int which, const Guest&);
 private:
-    class Module; void timerCallback() override; void presetMenu(); void loadPreset (const juce::var&); void selectBand (int b);
+    class Cover; std::unique_ptr<Cover> cover[2]; class Module; void timerCallback() override; void presetMenu(); void loadPreset (const juce::var&); void selectBand (int b);
     std::unique_ptr<ParamTarget> target; std::vector<std::pair<std::unique_ptr<ParamTarget>, juce::String>> extra; StripMeters* meters; juce::Colour accent; juce::String title; std::unique_ptr<EqGraph> eq; juce::OwnedArray<ParamControl> bandCtl; std::unique_ptr<juce::ToggleButton> eqOn; juce::Viewport view; juce::Component holder; juce::OwnedArray<Module> modules; juce::TextButton presets { "Presets" }; juce::OwnedArray<ParamControl> io; juce::OwnedArray<juce::TextButton> bandBtn; std::unique_ptr<juce::FileChooser> chooser;
 };
 }

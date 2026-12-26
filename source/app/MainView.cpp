@@ -44,7 +44,16 @@ void MainView::rebuildEditor()
     auto ch = ctl.channel (ctl.selectedId); editor.reset(); editorFor = ctl.selectedId; inserts.show (ch ? ctl.selectedId : -1); if (! ch) { resized(); return; } auto& s = *ctl.session; juce::Colour c = col::accent; juce::String title = juce::String::fromUTF8 (ch->name.c_str()); if (auto* t = dynamic_cast<Track*> (ch.get())) { c = busColour (t->bus); title << "  -  " << roleName (t->role); } else if (auto* b = dynamic_cast<Bus*> (ch.get())) { c = busColour (b->kind); title << " bus"; }
     ParamSet* extra = ch == s.reverbReturn ? &s.reverb : ch == s.delayReturn ? &s.delay : ch == s.master ? &s.limiter : nullptr; const juce::String en = ch == s.master ? "Limiter" : juce::String (ch->name); std::vector<std::pair<std::unique_ptr<ParamTarget>, juce::String>> ex; if (extra) ex.emplace_back (std::make_unique<SetTarget> (ctl, *extra, ctl.session, en), en);
     auto strip = std::make_unique<StripEditor> (std::make_unique<ChannelTarget> (ctl, ch), s.sampleRate, &ch->meters, c, title, std::move (ex)); if (ch == s.master) strip->graph().tap = &ctl.masterTap; editor = std::move (strip);
-    addAndMakeVisible (*editor); editor->setEnabled (! ctl.busy()); resized();
+    addAndMakeVisible (*editor); editor->setEnabled (! ctl.busy()); resized(); showGuests();
+}
+/** The user's own EQ and compressor take the place of the built-in panels. */
+void MainView::showGuests()
+{
+    auto* ed = dynamic_cast<StripEditor*> (editor.get()); auto ch = ctl.channel (ctl.selectedId); if (! ed || ! ch || ctl.busy()) return; const int id = ctl.selectedId; auto* c = &ctl;
+    for (int w = 0; w < 2; ++w)
+    {
+        const int role = w ? replacesComp : replacesEq; StripEditor::Guest g; int first = -1; for (int k = 0; k < kInserts; ++k) { auto& s = ch->inserts[(size_t) k]; auto p = std::dynamic_pointer_cast<host::HostedPlugin> (s.proc); if (! p || s.role != role) continue; const bool on = s.ready || ! s.automatic; if (first >= 0 && (g.active || ! on)) { if (on) { g.name << " + " << p->desc.name; g.text << "\n" << p->desc.name << ": " << (s.automatic ? juce::String::fromUTF8 (s.note.c_str()) : juce::String ("set by you")); } continue; } first = k; g.active = on; g.name = p->desc.name; g.text = ! s.automatic ? juce::String ("Set by you. It replaces the built-in tool on this channel.") : s.note.empty() ? juce::String (on ? "Set by FIVE CLICK MIX." : "press Build and FIVE CLICK MIX will set it.") : juce::String::fromUTF8 (s.note.c_str()); g.open = [p] { p->openWindow(); }; g.insist = [c, id, k] { c->setInsertAutomatic (id, k, false); }; } ed->setGuest (w, g);
+    }
 }
 void MainView::importMenu()
 {
@@ -54,7 +63,7 @@ void MainView::updateSteps() { if (ctl.canConnect()) { connect.setButtonText ("C
 void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     juce::uint32 h = 17; auto mix = [&h] (juce::uint32 v) { h = h * 31 + v; }; mix ((juce::uint32) (juce::pointer_sized_int) ctl.session.get()); for (auto& t : ctl.session->tracks) { mix ((juce::uint32) t->id); mix ((juce::uint32) t->bus); mix ((juce::uint32) t->role); mix (t->analysis ? 1 : 0); mix ((juce::uint32) juce::String (t->name).hashCode()); }
-    if (h != structure) { structure = h; mixer.rebuild(); trackView.rebuild(); editorFor = -2; } if (editorFor != ctl.selectedId) rebuildEditor(); insight.rebuild(); inserts.refresh(); trackView.repaint(); direction.setSelectedId ((int) ctl.app.direction + 1, juce::dontSendNotification); target.setValue (ctl.app.targetLufs, juce::dontSendNotification); updateSteps(); repaint();
+    if (h != structure) { structure = h; mixer.rebuild(); trackView.rebuild(); editorFor = -2; } if (editorFor != ctl.selectedId) rebuildEditor(); insight.rebuild(); inserts.refresh(); showGuests(); trackView.repaint(); direction.setSelectedId ((int) ctl.app.direction + 1, juce::dontSendNotification); target.setValue (ctl.app.targetLufs, juce::dontSendNotification); updateSteps(); repaint();
 }
 void MainView::chooseMixWith (int role)
 {

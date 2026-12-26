@@ -1,3 +1,4 @@
+#include "mixing/Dialer.h"
 #include "SynthSong.h"
 #include <chrono>
 #include <cstdlib>
@@ -55,5 +56,24 @@ TEST (real_stems)
     auto s = std::make_shared<Session>(); s->sampleRate = 44100; std::ifstream f (env); std::string n, p; int ch; while (f >> n >> ch >> p) { std::ifstream b (p, std::ios::binary); std::vector<char> d ((std::istreambuf_iterator<char> (b)), {}); std::vector<float> v (d.size() / 4), l, r; std::memcpy (v.data(), d.data(), v.size() * 4); for (size_t i = 0; i + 1 < v.size(); i += (size_t) ch) { l.push_back (v[i]); if (ch == 2) r.push_back (v[i + 1]); } s->addTrack (n, AudioData::fromBuffers (l, r, 44100)); }
     MixReport r; AutoMixer::analyse (*s, r); AutoMixer::buildStrips (*s, Direction::pop, r); AutoMixer::mix (*s, Direction::pop, r); AutoMixer::finalise (*s, Direction::pop, -11, r); dump (r); for (size_t i = 0; i < r.ids.size(); ++i) std::printf ("    audible %-10s %3.0f %% -> %3.0f %%\n", r.names[i].c_str(), r.audibleBefore[i] * 100, r.audibleAfter[i] * 100); const auto e = renderMix (*s, {}); near ("real song: exported loudness", e.lufs, -11, 0.3, "LUFS"); below ("real song: true peak", e.truePeakDb, -0.95, "dBTP");
     if (const char* o = std::getenv ("FCM_REAL_OUT")) { std::ofstream w (o, std::ios::binary); for (size_t i = 0; i < e.l.size(); ++i) { w.write ((const char*) &e.l[i], 4); w.write ((const char*) &e.r[i], 4); } }
+}
+/** A five-band graphic EQ like the ones in guitar processors. Its knobs have no names at all: they must be found by ear. Knob 5 is a level, knob 6 does nothing. */
+struct Graphic : InsertProcessor
+{
+    Graphic() : q (sp::layout()) { q.set (sp::eqOn, 1); const double f[] = { 80, 240, 750, 2200, 6600 }; for (int b = 0; b < 5; ++b) { q.set (sp::eq (b, sp::eType), 0); q.set (sp::eq (b, sp::eFreq), (float) f[b]); q.set (sp::eq (b, sp::eQ), 0.9f); } for (auto& k : v) k = 0.5f; prepare (48000, 256); }
+    void prepare (double r, int) override { fs = r; st.prepare (r, 2); st.snap (q); } double rate() const noexcept override { return fs; } int latency() const noexcept override { return st.latency(); } void reset() override { st.reset(); }
+    void process (double* L, double* R, int n, int64_t, bool) noexcept override { if (on) st.process (L, R, n, nullptr, nullptr, q); } std::shared_ptr<InsertProcessor> offlineTwin() override { return { this, [] (auto*) {} }; } std::string save() override { return {}; } std::string displayName() const override { return "Graphic"; }
+    const ControlMap* controls() const override { return &none; } void setControl (int i, float x) override { v[i] = x; if (i < 5) q.set (sp::eq (i, sp::eGain), (x - 0.5f) * 30); if (i == 5) q.set (sp::outGain, (x - 0.5f) * 20); } float getControl (int i) const override { return v[i]; } std::vector<int> unnamedKnobs() const override { return { 0, 1, 2, 3, 4, 5, 6 }; } std::vector<ControlMap::Band> learned() const override { return got; } void learn (std::vector<ControlMap::Band> b) override { got = b; } void enable (bool b) override { on = b; } bool enabled() const override { return on; }
+    ParamSet q; ChannelStrip st; ControlMap none; std::vector<ControlMap::Band> got; float v[7]; double fs = 48000; bool on = true;
+};
+TEST (nameless_graphic_eq)
+{
+    Graphic g; ParamSet want (sp::layout()); auto band = [&] (int b, double f, double d) { want.set (sp::eq (b, sp::eType), 0); want.set (sp::eq (b, sp::eFreq), (float) f); want.set (sp::eq (b, sp::eGain), (float) d); want.set (sp::eq (b, sp::eQ), 0.9f); }; band (1, 300, -4); band (3, 3000, 3.5);
+    const auto d = dialEq (g, want, 48000); std::printf ("    %s\n", d.text.c_str()); check (d.ok, "knobs without names: found and set"); check (g.got.size() == 5, "five bands found, the level and the dead knob are not bands", (double) g.got.size()); const double f[] = { 80, 240, 750, 2200, 6600 }; double worst = 0; for (size_t i = 0; i < std::min<size_t> (5, g.got.size()); ++i) worst = std::max (worst, std::abs (std::log2 (g.got[i].fixedHz / f[i]))); below ("their frequencies", worst, 0.15, "octaves off"); check (g.v[1] < 0.45f && g.v[3] > 0.55f, "cut at 240 Hz, boost at 2200 Hz", g.v[1]); near ("level knob untouched", g.v[5], 0.5, 1e-6);
+}
+TEST (two_eqs_share)
+{
+    auto x = synth::song (48000, 8); auto& part = x[1]; auto au = AudioData::fromBuffers (std::vector<float> (part.l.begin(), part.l.end()), {}, 48000); const auto an = analyseTrack (*au); Session s; auto t = s.addTrack ("Snare", au); t->strip.set (sp::eq (1, sp::eGain), -4); t->strip.set (sp::eq (1, sp::eFreq), 300); t->strip.set (sp::eq (3, sp::eGain), 4); t->strip.set (sp::eq (3, sp::eFreq), 2200); auto a = std::make_shared<Graphic>(), b = std::make_shared<Graphic>(); for (int i = 0; i < 2; ++i) { t->inserts[(size_t) i].proc = i ? b : a; t->inserts[(size_t) i].role = replacesEq; }
+    MixReport r; dialChannel (*t, *au, an, true, false, nullptr, "x", r); for (auto& q : r.decisions) std::printf ("    %s\n", q.text.c_str()); check (t->inserts[0].ready && t->inserts[1].ready, "both are used"); check (a->v[1] < 0.45f && a->v[3] < 0.55f, "the first one cuts", a->v[1]); check (b->v[3] > 0.55f && b->v[1] > 0.45f, "the second one boosts", b->v[3]); check (! t->strip.on (sp::eq (1, sp::eOn)) && ! t->strip.on (sp::eq (3, sp::eOn)), "the built-in EQ does neither");
 }
 int main (int c, char** v) { return tk::run (c, v); }
