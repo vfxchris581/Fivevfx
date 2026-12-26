@@ -1,6 +1,6 @@
 # Status
 
-Version 0.3, 25 December 2026. New: the plug-in connects to the live tracks of a REAPER project.
+Version 0.4, 25 December 2026. New: load your own VST3 plug-ins into every channel, and let the five steps mix with your EQ and compressor.
 
 ## Working, with DSP, controls, saving and automated tests
 
@@ -13,7 +13,15 @@ Version 0.3, 25 December 2026. New: the plug-in connects to the live tracks of a
 - Live REAPER tracks: connect, listen, mix, save, reopen, disconnect and undo are tested in a real REAPER (Linux) on each push.
 - 44.1 to 192 kHz.
 
+- Your own VST3 plug-ins: six slots on every track, bus, return and the master. Delay is compensated everywhere and reported to the DAW; settings are saved with the project; exports and the automatic mix run through them.
+- Mix with: Build, Mix and Finalize set the frequency, gain and Q of your EQ, and the threshold, ratio, attack, release and output of your compressor, on every track. Each result is measured through the plug-in. Tested with our own Strip (each push) and, on Linux, with EQs and compressors from ZamAudio and LSP.
+
 ## Limits you should know
+
+- Mixing with a plug-in needs an EQ with readable frequency and gain knobs, or a compressor with one threshold, input or amount knob. FIVE CLICK MIX tries each plug-in when you choose it and says so if it cannot. Commercial plug-ins (FabFilter, Waves, SSL, UAD...) have not been tested here.
+- Only EQ and compressor are set automatically. De-essers, gates, saturation, reverbs and multiband compressors can be loaded, and you set them. EQ bands that react to the music stay with the built-in EQ.
+- Hosted plug-ins run inside the DAW's process: one that crashes takes the DAW with it, and is left out the next time. Each is loaded twice (one copy for measuring and exporting), which doubles its memory.
+- Intel-only plug-ins do not load in a DAW running natively on Apple Silicon. Instruments and Audio Units are not accepted in the slots.
 
 - **No listening tests yet.** Sound quality has been measured, not judged by ear. The automatic mixer has been run on one real song (four stems, 6 seconds) and one synthetic 11-track song. It needs tuning on real multitrack sessions.
 - Recognition from audio alone is moderate; see [ANALYSIS](ANALYSIS.md).

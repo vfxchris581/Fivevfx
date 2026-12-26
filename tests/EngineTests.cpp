@@ -88,4 +88,16 @@ TEST (audio_thread_never_allocates)
     }
     check (heapCalls == 0, "400 callbacks with live edits, seeks and graph swaps: heap calls on the audio thread", heapCalls); check (bad == 0, "... and all output finite", bad);
 }
+struct DelayInsert : InsertProcessor { DelayInsert (int n, double gain = 1) : d (n), g (gain) { reset(); } void prepare (double r, int) override { fs = r; reset(); } double rate() const noexcept override { return fs; } int latency() const noexcept override { return d; } void reset() override { for (auto& q : l) { q.prepare (d + 1); q.setDelay (d); q.clear(); } } void process (double* L, double* R, int n, int64_t, bool) noexcept override { for (int i = 0; i < n; ++i) { L[i] = g * l[0].process (L[i]); R[i] = g * l[1].process (R[i]); } } std::shared_ptr<InsertProcessor> offlineTwin() override { return std::make_shared<DelayInsert> (d, g); } std::string save() override { return {}; } std::string displayName() const override { return "delay"; } int d; double g, fs = 0; DelayLine l[2]; };
+/** Slots with delay in every kind of channel, on a mix with keyed ducking, compression and both echoes. */
+TEST (inserts_stay_aligned)
+{
+    for (int lat : { 256, 100, 0 })
+    {
+        Session s; s.limiter.set (lp::on, 0); for (int q = 0; q < 6; ++q) { auto x = noise (48000 * 4, 0.05, (uint64_t) q + 1); for (size_t i = 0; i < x.size(); ++i) x[i] *= std::exp (-(double) (i % 24000) / (3000.0 + 2000 * q)); auto t = s.addTrack ("t" + std::to_string (q), audio (x)); t->bus = q < 3 ? BusKind::drums : BusKind::guitars; t->mix.set (mp::pan, 30); }
+        s.updateBusUse(); const auto a = renderMix (s, {}).l; check (rms (V (a.begin(), a.end()), 0, (int) a.size()) > 0.005, "test song sounds"); int k = 0; for (auto& t : s.tracks) if (k++ % 2 == 0) t->inserts[0].proc = std::make_shared<DelayInsert> (lat); s.buses[0]->inserts[1].proc = std::make_shared<DelayInsert> (lat); s.reverbReturn->inserts[0].proc = std::make_shared<DelayInsert> (lat); s.master->inserts[5].proc = std::make_shared<DelayInsert> (lat);
+        const auto b = renderMix (s, {}).l; double e = 0; for (size_t i = 5000; i < a.size(); ++i) e = std::max (e, (double) std::abs (a[i] - b[i])); below ("static mix, slots with " + std::to_string (lat) + " samples of delay: identical", db (e), -120, "dB");
+        s.tracks[1]->strip.set (sp::compOn, 1); s.tracks[1]->strip.set (sp::compThr, -30); s.buses[0]->strip.set (sp::compOn, 1); s.buses[0]->strip.set (sp::compThr, -30); const auto d = renderMix (s, {}).l; for (auto& t : s.tracks) t->inserts[0].proc = nullptr; s.buses[0]->inserts[1].proc = s.reverbReturn->inserts[0].proc = s.master->inserts[5].proc = nullptr; const auto c = renderMix (s, {}).l; e = 0; for (size_t i = 5000; i < c.size(); ++i) e = std::max (e, (double) std::abs (c[i] - d[i])); below ("... with compressors working", db (e), -80, "dB");
+    }
+}
 int main (int c, char** v) { return tk::run (c, v); }

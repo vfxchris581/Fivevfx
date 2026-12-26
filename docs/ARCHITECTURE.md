@@ -27,3 +27,10 @@ The first four folders do not depend on JUCE. App, plug-in and tests link the sa
 **Key sources.** A track or bus used as a ducker key cannot itself be keyed. This prevents cycles.
 
 **Plug-in link.** Instances share a memory-mapped file with one sequence-locked slot each, touched only by the message thread. It also works when a host runs plug-ins in separate processes. Audio does not travel through it: sample-accurate ducking uses the host's sidechain.
+
+## Third-party plug-ins
+
+`engine/Insert.h` is the framework-free interface; `host/PluginHost` implements it with JUCE's VST3 host. Slots run after the strip and before the fader. Tracks, buses/returns and master are three stages; each stage waits for its slowest member, so paths stay sample-aligned. Ducker keys are tapped before the slots. Every plug-in has an offline twin with the same settings, used by renders and measurements, so the audible one is never disturbed.
+
+`host::readControls` recognises knobs from parameter names and displayed values. `mixing/Dialer` sets them on the twin: an EQ is fitted until its impulse response matches the planned curve; a compressor's threshold is searched until the measured reduction matches the plan, with a quiet probe tone separating fixed gain from compression. Results outside tolerance are rejected and the built-in tool is used. The accepted settings are then copied to the audible plug-in.
+

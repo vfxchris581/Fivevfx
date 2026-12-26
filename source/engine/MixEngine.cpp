@@ -84,9 +84,11 @@ void WorkerPool::loop()
 }
 
 // ---------------------------------------------------------------- graph
-MixGraph::MixGraph (const Session& s, double sampleRate, bool os) : songLength (s.length()), fs (sampleRate), revP (&s.reverb), dlyP (&s.delay), limP (&s.limiter)
+MixGraph::MixGraph (const Session& s, double sampleRate, bool os, bool offline, bool masterInserts) : songLength (s.length()), fs (sampleRate), revP (&s.reverb), dlyP (&s.delay), limP (&s.limiter)
 {
-    auto init = [&] (Node& n, std::shared_ptr<Channel> c, int ch) { n.c = std::move (c); n.chans = ch; n.dsp.prepare (fs, ch, os); for (auto* v : { &n.l, &n.r }) v->assign (kBlock, 0.0); stripLat = n.dsp.latency(); };
+    auto init = [&] (Node& n, std::shared_ptr<Channel> c, int ch) { n.c = std::move (c); n.chans = ch; n.dsp.prepare (fs, ch, os); for (auto* v : { &n.l, &n.r }) v->assign (kBlock, 0.0); stripLat = n.dsp.latency();
+        if (n.c != s.master || masterInserts) for (auto& i : n.c->inserts) if (auto q = offline && i.proc ? i.proc->offlineTwin() : i.proc) { if (std::abs (q->rate() - fs) > 0.5) q->prepare (fs, kBlock); if (offline) q->reset(); n.ins.push_back (q); n.insLat += q->latency(); }
+        n.wide = ch == 1 && ! n.ins.empty(); };
     for (auto& t : s.tracks)
     {
         auto n = std::make_unique<TNode>(); n->t = t; init (*n, t, t->audio ? t->audio->channels : 1); n->bus = (int) t->bus; n->pl.assign (kBlock, 0.0); n->pr.assign (kBlock, 0.0); tracks.push_back (std::move (n));
@@ -106,6 +108,10 @@ MixGraph::MixGraph (const Session& s, double sampleRate, bool os) : songLength (
         if ((busKey[(size_t) i] >= 0) == (p == 1)) busOrder.push_back (i);
     }
     rev = std::make_unique<Node>(); init (*rev, s.reverbReturn, 2); dly = std::make_unique<Node>(); init (*dly, s.delayReturn, 2); mst = std::make_unique<Node>(); init (*mst, s.master, 2);
+    // third-party inserts may add delay: every stage waits for its slowest member, so all paths stay sample-aligned
+    for (auto& t : tracks) { trackIns = std::max (trackIns, t->insLat); if (t->key >= 0) tracks[(size_t) t->key]->isKey = true; } for (auto& b : buses) busIns = std::max (busIns, b->insLat); for (int k : busKey) if (k >= 0 && k < (int) buses.size()) buses[(size_t) k]->isKey = true;
+    for (auto* n : { rev.get(), dly.get() }) busIns = std::max (busIns, n->insLat);
+    mstIns = mst->insLat; auto pad = [] (Node& n, int stage) { n.pad = stage - n.insLat; for (auto& a : n.align) { a.prepare (n.pad + 1); a.setDelay (n.pad); } if (n.isKey) { n.tapL.assign (kBlock, 0.0); n.tapR.assign (kBlock, 0.0); } }; for (auto& t : tracks) pad (*t, trackIns); for (auto& b : buses) pad (*b, busIns); pad (*rev, busIns); pad (*dly, busIns); pad (*mst, mstIns);
     reverb.prepare (fs); delay.prepare (fs); limiter.setCeilingDb (limP->get (lp::ceiling)); limiter.prepare (fs, 3.0); limLat = limiter.getLatency();
     loudness.prepare (fs); masterMeters.prepare (fs); reset();
 }
@@ -127,7 +133,7 @@ void MixGraph::gains (Node& nd, bool audible, bool isTrack, double& gl, double& 
 void MixGraph::applyOut (Node& nd, int n, double gl, double gr) noexcept
 {
     if (nd.first) { nd.first = false; nd.gl = gl; nd.gr = gr; }
-    const double a = nd.gl, b = nd.gr, da = (gl - a) / n, db_ = (gr - b) / n; const double* R = nd.chans == 1 ? nd.l.data() : nd.r.data(); double kl = 0, kr = 0, el = 0, er = 0;
+    const double a = nd.gl, b = nd.gr, da = (gl - a) / n, db_ = (gr - b) / n; const double* R = nd.chans == 1 && ! nd.wide ? nd.l.data() : nd.r.data(); double kl = 0, kr = 0, el = 0, er = 0;
     for (int i = 0; i < n; ++i)
     {
         const double x = nd.l[(size_t) i] * (a + da * (i + 1)), y = R[i] * (b + db_ * (i + 1)); nd.pl[(size_t) i] = x; nd.pr[(size_t) i] = y;
@@ -138,6 +144,13 @@ void MixGraph::applyOut (Node& nd, int n, double gl, double gr) noexcept
     sm (nd.c->postMsL, el); sm (nd.c->postMsR, er);
 }
 
+/** Third-party inserts, then the delay that keeps this node level with its neighbours. Ducker keys are tapped before both. */
+void MixGraph::inserts (Node& nd, int n) noexcept
+{
+    double* l = nd.l.data(); double* r = nd.r.data(); if (nd.isKey) { std::copy (l, l + n, nd.tapL.begin()); std::copy (r, r + n, nd.tapR.begin()); } if (nd.ins.empty() && nd.pad == 0) return;
+    if (nd.wide) std::copy (l, l + n, r);
+    for (auto& p : nd.ins) p->process (l, r, n, curPos, curPlay || curExt); if (nd.pad > 0) for (int i = 0; i < n; ++i) { l[i] = nd.align[0].process (l[i]); r[i] = nd.align[1].process (r[i]); }
+}
 void MixGraph::trackJob (int j) noexcept
 {
     auto& t = *tracks[(size_t) order[pass][(size_t) j]]; const int n = curN; const auto* a = t.t->audio.get(); const int64_t p = curPos - t.t->offset;
@@ -157,8 +170,8 @@ void MixGraph::trackJob (int j) noexcept
         const double to = liveIn && ! filePlay ? 1.0 : 0.0, from = t.live; t.live = to;
         if (liveIn && (to > 0 || from > 0)) for (int c = 0; c < t.chans; ++c) if (const float* s = liveIn[t.t->input * 2 + c]) { double* d = c ? t.r.data() : t.l.data(); for (int i = 0; i < n; ++i) { const double x = s[liveOff + i]; if (std::isfinite (x)) d[i] += x * (from + (to - from) * (i + 1) / n); } }
     }
-    const double *kl = nullptr, *kr = nullptr; if (t.key >= 0) { auto& k = *tracks[(size_t) t.key]; kl = k.l.data(); kr = k.chans == 2 ? k.r.data() : nullptr; }
-    t.dsp.process (t.l.data(), t.r.data(), n, kl, kr, t.c->strip, &t.c->meters);
+    const double *kl = nullptr, *kr = nullptr; if (t.key >= 0) { auto& k = *tracks[(size_t) t.key]; kl = k.tapL.data(); kr = k.chans == 2 ? k.tapR.data() : nullptr; }
+    t.dsp.process (t.l.data(), t.r.data(), n, kl, kr, t.c->strip, &t.c->meters); inserts (t, n);
     double gl, gr; const auto& m = t.c->mix; gains (t, ! m.on (mp::mute) && (! anySolo || m.on (mp::solo)), true, gl, gr); applyOut (t, n, gl, gr);
 }
 
@@ -188,8 +201,8 @@ void MixGraph::process (int64_t pos, bool playing, double* outL, double* outR, i
     for (int bi : busOrder)
     {
         auto& b = *buses[(size_t) bi]; const double *kl = nullptr, *kr = nullptr; const int k = busKey[(size_t) bi];
-        if (k >= 0 && k < (int) buses.size()) { kl = buses[(size_t) k]->l.data(); kr = buses[(size_t) k]->r.data(); }
-        b.dsp.process (b.l.data(), b.r.data(), n, kl, kr, b.c->strip, &b.c->meters);
+        if (k >= 0 && k < (int) buses.size()) { kl = buses[(size_t) k]->tapL.data(); kr = buses[(size_t) k]->tapR.data(); }
+        b.dsp.process (b.l.data(), b.r.data(), n, kl, kr, b.c->strip, &b.c->meters); inserts (b, n);
         double gl, gr; gains (b, ! b.c->mix.on (mp::mute) && (! busSolo || b.c->mix.on (mp::solo)), false, gl, gr); applyOut (b, n, gl, gr);
         for (int i = 0; i < n; ++i) { mst->l[(size_t) i] += b.pl[(size_t) i]; mst->r[(size_t) i] += b.pr[(size_t) i]; }
         if (taps && taps->busOut) { auto& v = (*taps->busOut)[(size_t) bi]; for (int i = 0; i < n; ++i) { v.push_back ((float) b.pl[(size_t) i]); v.push_back ((float) b.pr[(size_t) i]); } }
@@ -198,7 +211,7 @@ void MixGraph::process (int64_t pos, bool playing, double* outL, double* outR, i
     int fxIdx = (int) buses.size();
     for (auto* f : { rev.get(), dly.get() })
     {
-        f->dsp.process (f->l.data(), f->r.data(), n, nullptr, nullptr, f->c->strip, &f->c->meters);
+        f->dsp.process (f->l.data(), f->r.data(), n, nullptr, nullptr, f->c->strip, &f->c->meters); inserts (*f, n);
         double gl, gr; gains (*f, ! f->c->mix.on (mp::mute) && ! busSolo, false, gl, gr);
         const double a = f->first ? gl : f->gl, b = f->first ? gr : f->gr; f->first = false; f->gl = gl; f->gr = gr; double kl = 0, kr = 0;
         auto* v = taps && taps->busOut ? &(*taps->busOut)[(size_t) fxIdx] : nullptr; ++fxIdx;
@@ -209,7 +222,7 @@ void MixGraph::process (int64_t pos, bool playing, double* outL, double* outR, i
         }
         atomicMax (f->c->postPeakL, (float) kl); atomicMax (f->c->postPeakR, (float) kr);
     }
-    mst->dsp.process (mst->l.data(), mst->r.data(), n, nullptr, nullptr, mst->c->strip, &mst->c->meters);
+    mst->dsp.process (mst->l.data(), mst->r.data(), n, nullptr, nullptr, mst->c->strip, &mst->c->meters); inserts (*mst, n);
     double gl, gr; gains (*mst, ! mst->c->mix.on (mp::mute), false, gl, gr); if (mst->first) { mst->first = false; mst->gl = gl; mst->gr = gr; }
     const bool lon = limOn && limP->on (lp::on); const double tg = dbToGain (lon ? limP->get (lp::gain) : 0), g0 = limGain; limGain = tg;
     for (int i = 0; i < n; ++i) { const double t = (i + 1.0) / n, g = g0 + (tg - g0) * t; outL[i] = mst->l[(size_t) i] * (mst->gl + (gl - mst->gl) * t) * g; outR[i] = mst->r[(size_t) i] * (mst->gr + (gr - mst->gr) * t) * g; }
@@ -222,7 +235,7 @@ void MixGraph::process (int64_t pos, bool playing, double* outL, double* outR, i
 // ---------------------------------------------------------------- engine
 MixEngine::~MixEngine() { delete current; delete pending.load(); delete retired.load(); }
 void MixEngine::prepare (double sampleRate, int helpers) { fs = sampleRate; pool = std::make_unique<WorkerPool> (helpers); delete current; current = nullptr; rebuild(); }
-void MixEngine::rebuild() { auto* g = new MixGraph (*session, fs); g->keep = session; delete pending.exchange (g); }
+void MixEngine::rebuild() { auto* g = new MixGraph (*session, fs); g->keep = session; builtLatency = g->latency(); delete pending.exchange (g); }
 void MixEngine::collect() { delete retired.exchange (nullptr); }
 
 void MixEngine::run (float* L, float* R, int n, bool external, int64_t songPos, const float* const* live) noexcept
@@ -255,7 +268,7 @@ void MixEngine::run (float* L, float* R, int n, bool external, int64_t songPos, 
 // ---------------------------------------------------------------- offline
 RenderResult renderMix (const Session& s, const RenderOptions& o)
 {
-    ScopedNoDenormals nd; RenderResult res; const double fs = s.sampleRate; MixGraph g (s, fs); g.primeAt (o.start); std::unique_ptr<WorkerPool> pool; if (o.helpers > 0) pool = std::make_unique<WorkerPool> (o.helpers);
+    ScopedNoDenormals nd; RenderResult res; const double fs = s.sampleRate; MixGraph g (s, fs, true, true, o.masterInserts); g.primeAt (o.start); std::unique_ptr<WorkerPool> pool; if (o.helpers > 0) pool = std::make_unique<WorkerPool> (o.helpers);
     const int64_t len = (o.length < 0 ? s.length() - o.start : o.length) + (int64_t) (o.tailSeconds * fs), lat = g.latency(), total = len + lat;
     res.l.reserve ((size_t) len); res.r.reserve ((size_t) len); MixTaps taps; const size_t nst = s.buses.size() + 2; if (o.stems) { res.busStems.resize (nst); for (auto& v : res.busStems) v.reserve ((size_t) total * 2); taps.busOut = &res.busStems; }
     LoudnessMeter lm; lm.prepare (fs); TruePeakDetector tp[2]; tp[0].prepare (fs); tp[1].prepare (fs); double pk = 0, l[MixGraph::kBlock], r[MixGraph::kBlock];

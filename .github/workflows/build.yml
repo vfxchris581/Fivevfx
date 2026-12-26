@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Dependencies
-        run: sudo apt-get update && sudo apt-get install -y ninja-build xvfb libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libgl1-mesa-dev
+        run: sudo apt-get update && sudo apt-get install -y ninja-build xvfb openbox libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libgl1-mesa-dev
       - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel
       - name: DSP, engine and mixing tests
@@ -31,6 +31,7 @@ jobs:
           xvfb-run -a ./build/FcmAppCheck_artefacts/Release/FcmAppCheck ui-check
           xvfb-run -a ./build/FcmPluginCheck_artefacts/Release/FcmPluginCheck ui-check
           xvfb-run -a ./build/FcmMixPluginCheck_artefacts/Release/FcmMixPluginCheck ui-check
+          tests/with_screen.sh ./build/FcmInsertCheck_artefacts/Release/FcmInsertCheck ui-check
       - name: pluginval, strictness 10
         run: |
           curl -sSfLo pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip && unzip -q pv.zip
@@ -59,6 +60,7 @@ jobs:
           ./build/FcmAppCheck_artefacts/Release/FcmAppCheck ui-check
           ./build/FcmPluginCheck_artefacts/Release/FcmPluginCheck ui-check
           ./build/FcmMixPluginCheck_artefacts/Release/FcmMixPluginCheck ui-check
+          ./build/FcmInsertCheck_artefacts/Release/FcmInsertCheck ui-check
       - name: DSP tests on the Intel half of the binary (Rosetta)
         run: |
           softwareupdate --install-rosetta --agree-to-license || true
@@ -112,6 +114,8 @@ jobs:
           ./build/FcmAppCheck_artefacts/Release/FcmAppCheck.exe ui-check
           ./build/FcmPluginCheck_artefacts/Release/FcmPluginCheck.exe ui-check
           ./build/FcmMixPluginCheck_artefacts/Release/FcmMixPluginCheck.exe ui-check
+          if ($LASTEXITCODE -ne 0) { throw "plug-in check failed" }
+          ./build/FcmInsertCheck_artefacts/Release/FcmInsertCheck.exe ui-check
       - name: pluginval, strictness 8
         shell: pwsh
         run: |

@@ -17,7 +17,7 @@ public:
     juce::VST3ClientExtensions* getVST3ClientExtensions() override { return bridge->extensions(); }
     std::unique_ptr<DawBridge> bridge { makeDawBridge() }; app::Controller controller { app::Controller::Mode::hosted }; int width = 1280, height = 820; juce::AudioParameterFloat* output = nullptr; juce::AudioParameterBool* bypass = nullptr;
 private:
-    void process (juce::AudioBuffer<float>&, bool bypassed); std::vector<float> L, R; DelayLine dry[2], raw[2]; static BusesProperties buses(); double gain = 1, wet = 1, fs = 48000;
+    void process (juce::AudioBuffer<float>&, bool bypassed); std::vector<float> L, R; DelayLine dry[2], raw[2]; static BusesProperties buses(); double gain = 1, wet = 1, fs = 48000; std::atomic<int> delay { 0 }; int delayNow = -1; void latencyChanged();
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixProcessor)
 };
 class MixEditor : public juce::AudioProcessorEditor

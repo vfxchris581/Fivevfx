@@ -19,6 +19,14 @@ Pick the musical direction before Build. **Run all steps** does 2 to 5 in one go
 - Space: play. Ctrl/Cmd+Z, Shift+Z: undo, redo. Ctrl/Cmd+S: save. M and S act on the selected channel.
 - Tracks view: click to move the playhead, drag on the ruler to loop.
 
+## Mix with your own plug-ins
+
+**EQ and compressor on every track.** Next to *Run all steps* are two buttons, *EQ: Built-in* and *Comp: Built-in*. Click one and choose a VST3 plug-in. FIVE CLICK MIX tries it at once and tells you whether it can set its knobs. Then run Build, Mix and Finalize: your plug-in is loaded on every track, set, and measured, and the matching built-in tool is switched off. The compressor is also used on the drum, vocal and guitar buses, and both on the master. *Insight* lists every setting. Where a plug-in cannot be set, the built-in tool does that job. Lock a track (K) to keep it unchanged.
+
+**Single plug-ins.** The *YOUR PLUGINS* row shows six slots for the selected channel, after the built-in strip and before the fader. Click *+ Add plugin*, choose one, and say what it does: add to the built-in tools, or replace one of them. Click a slot to open the plug-in, the dot to switch it on or off, the arrow for more (job, who sets its knobs, move, copy to every track, replace, remove). After changing a plug-in by hand, run Mix and Finalize again to rebalance the levels.
+
+Build sets the plug-ins again from scratch. To keep your own knob settings, choose *I set its knobs* in the slot's menu or lock the track.
+
 ## Export
 
 WAV 16/24/32-bit, AIFF or FLAC, at the session rate or 44.1 to 192 kHz, optionally with bus stems. 16 and 24-bit files are dithered.

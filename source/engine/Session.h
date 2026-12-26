@@ -3,6 +3,7 @@
 // immutable graph that is swapped in without locks.
 #pragma once
 #include "../dsp/ChannelStrip.h"
+#include "Insert.h"
 #include <functional>
 #include <memory>
 #include <string>
@@ -40,6 +41,16 @@ struct Channel
     ParamSet strip, mix;
     StripMeters meters;
     std::atomic<float> postPeakL { 0 }, postPeakR { 0 }, postMsL { 0 }, postMsR { 0 };
+    InsertRack inserts; // after the strip, before the fader
+    bool replaced (int role) const { for (auto& i : inserts) if ((i.proc || ! i.saved.empty()) && i.role == role && (i.ready || ! (i.automatic && (role == replacesEq || role == replacesComp)))) return true; return false; }
+    /** Built-in modules whose job a third-party insert has taken over stay switched off. */
+    void applyReplacements() { static const int sw[insertRoleCount] = { -1, sp::eqOn, sp::compOn, sp::deOn, sp::gateOn, sp::satOn }; for (int r = 1; r < insertRoleCount; ++r) if (replaced (r))
+    {
+        bool dialled = false; for (auto& i : inserts) dialled |= i.role == r && i.automatic && i.ready; if (r != replacesEq || ! dialled) { strip.set (sw[r], 0); continue; }
+        for (int b = 0; b < kEqBands; ++b) if (std::abs (strip.get (sp::eq (b, sp::eGain))) >= 0.05f && ! strip.on (sp::eq (b, sp::eDynOn))) strip.set (sp::eq (b, sp::eOn), 0); // your EQ has these; bands that react to the music stay built in
+    } }
+    /** The built-in tool takes its job back from a slot that is being emptied. */
+    void takeBack (const InsertSlot& i) { if (! i.automatic || ! i.ready) return; if (i.role == replacesEq) { strip.set (sp::eqOn, 1); for (int b = 0; b < kEqBands; ++b) strip.set (sp::eq (b, sp::eOn), 1); } else if (i.role == replacesComp && i.proc && i.proc->enabled()) strip.set (sp::compOn, 1); }
 };
 
 struct Track : Channel
@@ -78,6 +89,7 @@ struct MixSnapshot
 {
     struct T { int id; Role role; bool byUser; BusKind bus; int key; float prio; bool locked; std::vector<float> strip, mix; };
     std::string label; std::vector<T> tracks; std::vector<std::vector<float>> busStrip, busMix; std::vector<int> busKey;
+    struct Slot { std::weak_ptr<InsertProcessor> proc; std::vector<float> knobs; bool on, ready; }; std::vector<Slot> slots; // plug-in settings, not part of ==
     std::vector<float> rev, dly, lim, mStrip, mMix, rrStrip, rrMix, drStrip, drMix;
     static MixSnapshot take (const Session&, std::string label);
     void apply (Session&) const;

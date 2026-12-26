@@ -44,6 +44,7 @@ std::shared_ptr<Track> Session::find (int id) const { for (auto& t : tracks) if 
 int64_t Session::length() const { int64_t n = 0; for (auto& t : tracks) if (t->audio) n = std::max (n, t->offset + t->audio->length); return n; }
 void Session::updateBusUse() { for (auto& b : buses) b->used = false; for (auto& t : tracks) buses[(size_t) t->bus]->used = true; }
 
+static std::vector<Channel*> channelsOf (const Session& s) { std::vector<Channel*> v; for (auto& t : s.tracks) v.push_back (t.get()); for (auto& b : s.buses) v.push_back (b.get()); for (auto* c : { s.reverbReturn.get(), s.delayReturn.get(), s.master.get() }) v.push_back (c); return v; }
 MixSnapshot MixSnapshot::take (const Session& s, std::string label)
 {
     MixSnapshot m; m.label = std::move (label);
@@ -51,6 +52,7 @@ MixSnapshot MixSnapshot::take (const Session& s, std::string label)
     for (auto& b : s.buses) { m.busStrip.push_back (b->strip.snapshot()); m.busMix.push_back (b->mix.snapshot()); m.busKey.push_back (b->duckKeyBus); }
     m.rev = s.reverb.snapshot(); m.dly = s.delay.snapshot(); m.lim = s.limiter.snapshot(); m.mStrip = s.master->strip.snapshot(); m.mMix = s.master->mix.snapshot();
     m.rrStrip = s.reverbReturn->strip.snapshot(); m.rrMix = s.reverbReturn->mix.snapshot(); m.drStrip = s.delayReturn->strip.snapshot(); m.drMix = s.delayReturn->mix.snapshot();
+    for (auto* c : channelsOf (s)) for (auto& i : c->inserts) if (i.proc) m.slots.push_back ({ i.proc, i.proc->allControls(), i.proc->enabled(), i.ready });
     return m;
 }
 void MixSnapshot::apply (Session& s) const
@@ -59,6 +61,7 @@ void MixSnapshot::apply (Session& s) const
     for (size_t i = 0; i < s.buses.size() && i < busStrip.size(); ++i) { s.buses[i]->strip.restore (busStrip[i]); s.buses[i]->mix.restore (busMix[i]); s.buses[i]->duckKeyBus = busKey[i]; }
     s.reverb.restore (rev); s.delay.restore (dly); s.limiter.restore (lim); s.master->strip.restore (mStrip); s.master->mix.restore (mMix);
     s.reverbReturn->strip.restore (rrStrip); s.reverbReturn->mix.restore (rrMix); s.delayReturn->strip.restore (drStrip); s.delayReturn->mix.restore (drMix);
+    for (auto* c : channelsOf (s)) for (auto& i : c->inserts) if (i.proc) { bool known = false; for (auto& q : slots) if (q.proc.lock() == i.proc) { known = true; i.proc->setAllControls (q.knobs); i.proc->enable (q.on && (q.ready || ! i.placed)); i.ready = q.ready; } if (! known) { i.proc->enable (false); i.ready = false; } } // a plug-in added since then steps aside
     s.updateBusUse();
 }
 bool MixSnapshot::operator== (const MixSnapshot& o) const

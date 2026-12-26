@@ -1,4 +1,5 @@
 #include "Controller.h"
+#include "../mixing/Dialer.h"
 
 namespace fcm::app
 {
@@ -21,11 +22,83 @@ int Controller::helpers() const { return juce::jlimit (0, hosted() ? 3 : 7, juce
 void Controller::installSession (std::shared_ptr<Session> s)
 {
     // the new engine is complete before the audio thread can see it; the callback only ever tries the lock
-    parked.clear(); parkedSteps = 0; toucher.reset(); auto e = std::make_unique<MixEngine> (s); e->prepare (s->sampleRate, helpers()); { const juce::SpinLock::ScopedLockType l (audioLock); std::swap (engine, e); std::swap (session, s); inCount = 0; nextSeconds = -1; } e.reset();
-    { const juce::ScopedLock l (prefetchLock); prefetch.clear(); for (auto& t : session->tracks) prefetch.push_back (t->audio); } toucher = std::make_unique<PageToucher> (*engine, prefetch, prefetchLock); undo.clear(); selectedId = session->tracks.empty() ? -1 : session->tracks.front()->id;
+    parked.clear(); parkedSteps = 0; pendingInserts = false; for (auto& t : s->tracks) for (auto& i : t->inserts) if (! i.saved.empty()) pendingInserts = true; for (auto& b : s->buses) for (auto& i : b->inserts) if (! i.saved.empty()) pendingInserts = true; for (auto* c : { s->master.get(), s->reverbReturn.get(), s->delayReturn.get() }) for (auto& i : c->inserts) if (! i.saved.empty()) pendingInserts = true; failedInserts.clear();
+    toucher.reset(); auto e = std::make_unique<MixEngine> (s); e->prepare (s->sampleRate, helpers()); { const juce::SpinLock::ScopedLockType l (audioLock); std::swap (engine, e); std::swap (session, s); inCount = 0; nextSeconds = -1; } e.reset();
+    { const juce::ScopedLock l (prefetchLock); prefetch.clear(); for (auto& t : session->tracks) prefetch.push_back (t->audio); } toucher = std::make_unique<PageToucher> (*engine, prefetch, prefetchLock); undo.clear(); selectedId = session->tracks.empty() ? -1 : session->tracks.front()->id; if (toldLatency != latency()) { toldLatency = latency(); if (onLatencyChanged) onLatencyChanged(); }
 }
-void Controller::structureChanged() { hasLiveInputs = hasLive(); session->updateBusUse(); { const juce::ScopedLock l (prefetchLock); prefetch.clear(); for (auto& t : session->tracks) prefetch.push_back (t->audio); } engine->rebuild(); dirty = true; sendChangeMessage(); }
-void Controller::timerCallback() { if (engine) engine->collect(); if (hosted()) serviceHost(); }
+void Controller::structureChanged() { hasLiveInputs = hasLive(); session->updateBusUse(); { const juce::ScopedLock l (prefetchLock); prefetch.clear(); for (auto& t : session->tracks) prefetch.push_back (t->audio); } engine->rebuild(); dirty = true; if (toldLatency != latency()) { toldLatency = latency(); if (onLatencyChanged) onLatencyChanged(); } sendChangeMessage(); }
+void Controller::timerCallback() { if (engine) engine->collect(); serviceInserts(); if (hosted()) serviceHost(); }
+
+// ------------------------------------------------------------------ the user's own plug-ins
+std::vector<std::shared_ptr<Channel>> Controller::allChannels() const { std::vector<std::shared_ptr<Channel>> v; for (auto& t : session->tracks) v.push_back (t); for (auto& b : session->buses) v.push_back (b); v.push_back (session->reverbReturn); v.push_back (session->delayReturn); v.push_back (session->master); return v; }
+void Controller::closePluginWindows() { for (auto& c : allChannels()) for (auto& i : c->inserts) if (auto* p = dynamic_cast<host::HostedPlugin*> (i.proc.get())) p->closeWindow(); }
+juce::String Controller::addInsert (int ch, int k, const juce::PluginDescription& d)
+{
+    auto c = channel (ch); if (! c || busy() || ! juce::isPositiveAndBelow (k, kInserts)) return "Wait for the current step to finish."; juce::String err; auto p = host::create (d, session->sampleRate, transport, err); if (! p) return err;
+    if (auto* t = dynamic_cast<Track*> (c.get()); p->isMono() && ! (t && t->audio && t->audio->channels == 1)) return "This plug-in only works in mono and this channel is stereo. Choose its stereo version, or use it on a mono track.";
+    const int role = c->inserts[(size_t) k].role; c->takeBack (c->inserts[(size_t) k]); c->inserts[(size_t) k] = { p, role, {} }; structureChanged(); return {};
+}
+void Controller::removeInsert (int ch, int k) { if (auto c = channel (ch); c && ! busy()) { if (auto* p = dynamic_cast<host::HostedPlugin*> (c->inserts[(size_t) k].proc.get())) p->closeWindow(); c->takeBack (c->inserts[(size_t) k]); c->inserts[(size_t) k] = {}; structureChanged(); } }
+void Controller::moveInsert (int ch, int a, int b) { if (auto c = channel (ch); c && ! busy() && juce::isPositiveAndBelow (b, kInserts)) { std::swap (c->inserts[(size_t) a], c->inserts[(size_t) b]); structureChanged(); } }
+void Controller::setInsertRole (int ch, int k, int role) { if (auto c = channel (ch); c && ! busy()) { edit ("Plugin job"); c->takeBack (c->inserts[(size_t) k]); c->inserts[(size_t) k].role = role; c->inserts[(size_t) k].placed = false; c->inserts[(size_t) k].ready = false; c->applyReplacements(); sendChangeMessage(); } }
+void Controller::reloadInsert (int ch, int k) { if (auto c = channel (ch); c && ! busy()) { auto& s = c->inserts[(size_t) k]; juce::String err; if (auto p = host::restore (s.saved, session->sampleRate, transport, err, false)) { s.proc = p; s.saved.clear(); structureChanged(); } else if (onMessage) onMessage (host::savedName (s.saved), err); } }
+void Controller::copyInsertToTracks (int ch, int k)
+{
+    auto c = channel (ch); if (! c || busy() || ! c->inserts[(size_t) k].proc) return; const auto data = c->inserts[(size_t) k].proc->save(); const auto name = c->inserts[(size_t) k].proc->displayName(); const int role = c->inserts[(size_t) k].role; int full = 0; juce::String err; edit ("Copy plugin to tracks");
+    for (auto& t : session->tracks) { if (t == c || err.isNotEmpty()) continue; bool has = false; for (auto& i : t->inserts) has |= i.proc && i.proc->displayName() == name; if (has) continue; InsertSlot* free = nullptr; for (auto& i : t->inserts) if (! i.proc && i.saved.empty()) { free = &i; break; } if (! free) { ++full; continue; } if (auto p = host::restore (data, session->sampleRate, transport, err, false)) { if (p->isMono() && ! (t->audio && t->audio->channels == 1)) continue; *free = { p, role, {} }; t->applyReplacements(); } }
+    structureChanged(); if (onMessage && (full > 0 || err.isNotEmpty())) onMessage (juce::String (name), err.isNotEmpty() ? "It could not be copied to every track: " + err : juce::String (full) + " track(s) have no free slot.");
+}
+/** 30 Hz: brings back saved plug-ins one per tick so the window stays responsive, and follows plug-ins that change their delay. */
+void Controller::serviceInserts()
+{
+    if (! chores.empty())
+    {
+        auto job1 = chores.front(); prog = 1.0 - (double) chores.size() / (double) juce::jmax<size_t> (1, choreCount); { const juce::ScopedLock l (textLock); statusText = job1.first; } if (choreShown != chores.size()) { choreShown = chores.size(); return; } // one tick to paint the text, the next to work
+        job1.second(); if (! chores.empty()) chores.pop_front(); if (chores.empty()) { auto f = std::move (afterChores); afterChores = nullptr; prog = 0; { const juce::ScopedLock l (textLock); statusText = {}; } if (f) f(); sendChangeMessage(); } return;
+    }
+    if (! session || busy()) return;
+    if (pendingInserts)
+    {
+        for (auto& c : allChannels()) for (auto& s : c->inserts) if (! s.proc && ! s.saved.empty() && ! failedInserts.contains (juce::String (c->id) + ":" + juce::String ((int) (&s - c->inserts.data())))) { juce::String err; if (auto p = host::restore (s.saved, session->sampleRate, transport, err, true)) { s.proc = p; s.saved.clear(); } else { failedInserts.add (juce::String (c->id) + ":" + juce::String ((int) (&s - c->inserts.data()))); failedInserts.add ("!" + host::savedName (s.saved) + " on " + juce::String::fromUTF8 (c->name.c_str()) + ": " + err); } return; }
+        const bool was = dirty; structureChanged(); dirty = was; pendingInserts = false; juce::StringArray bad; for (auto& f : failedInserts) if (f.startsWithChar ('!')) bad.add (f.substring (1)); if (! bad.isEmpty() && onMessage) onMessage ("Some plugins did not load", bad.joinIntoString ("\n") + "\n\nTheir settings are kept in your project."); return;
+    }
+    if (++healTicks % 30 == 0) for (auto& c : allChannels()) for (auto& i : c->inserts) if (auto* p = dynamic_cast<host::HostedPlugin*> (i.proc.get())) p->heal();
+    bool changed = false; for (auto& c : allChannels()) for (auto& i : c->inserts) if (auto* p = dynamic_cast<host::HostedPlugin*> (i.proc.get()); p && p->latencyChanged()) { p->refresh(); changed = true; } if (changed) structureChanged();
+}
+void Controller::cancel() { cancelled = true; if (! chores.empty()) { chores.clear(); afterChores = nullptr; chainTo = jumpTo = -1; prog = 0; { const juce::ScopedLock l (textLock); statusText = "Cancelled"; } structureChanged(); } }
+void Controller::setInsertAutomatic (int ch, int k, bool a) { if (auto c = channel (ch); c && ! busy()) { edit ("Who sets the plugin"); auto& s = c->inserts[(size_t) k]; if (s.automatic != a) { if (a) s.ready = false; s.automatic = a; if (! a && s.role == replacesEq && ! s.ready) c->strip.set (sp::eqOn, 0); s.ready = ! a; if (! a) c->applyReplacements(); } dirty = true; sendChangeMessage(); } }
+static juce::PluginDescription describe (const juce::String& xml) { juce::PluginDescription d; if (auto x = juce::parseXML (xml)) d.loadFromXml (*x); return d; }
+juce::String Controller::mixWithName (int role) const { const auto& x = role == replacesEq ? app.eqPlugin : app.compPlugin; return x.isEmpty() ? juce::String() : describe (x).name; }
+Controller::Choice Controller::mixWith (int role, const juce::PluginDescription* d)
+{
+    auto& x = role == replacesEq ? app.eqPlugin : app.compPlugin; if (! d) { x = {}; dirty = true; sendChangeMessage(); return { true, "Built-in" }; }
+    juce::String err; auto p = host::create (*d, session->sampleRate, transport, err); if (! p) return { false, err }; const auto* m = p->controls(); juce::String found;
+    if (role == replacesEq) { if (m->bands.empty()) return { false, "FIVE CLICK MIX could not find frequency and gain knobs it can read in this plugin, so it cannot mix with it as the EQ. You can still add it to a channel under YOUR PLUGINS and set it yourself." }; ParamSet t (sp::layout()); auto band = [&t] (int b, double f, double g) { t.set (sp::eq (b, sp::eType), 0); t.set (sp::eq (b, sp::eFreq), (float) f); t.set (sp::eq (b, sp::eGain), (float) g); t.set (sp::eq (b, sp::eQ), 1); }; band (1, 350, -4); band (3, 3000, 3); const auto z = dialEq (*p, t, p->rate()); if (! z.ok) return { false, "FIVE CLICK MIX tried to set this EQ, but " + juce::String (z.text) + ". So it cannot mix with it. You can still add it to a channel under YOUR PLUGINS and set it yourself." }; found << "Tested: FIVE CLICK MIX can set this EQ (" << (int) m->bands.size() << " bands)"; }
+    else { p->instance().setNonRealtime (true); if (m->threshold.index < 0) return { false, "FIVE CLICK MIX could not find a single threshold, input or amount knob it can read in this plugin, so it cannot mix with it as the compressor. You can still add it to a channel under YOUR PLUGINS and set it yourself." }; const double fs = p->rate(); std::vector<double> l ((size_t) (2.5 * fs)); for (size_t i = 0; i < l.size(); ++i) { const double at = std::fmod ((double) i / fs, 0.5); l[i] = 0.7 * std::exp (-at * 7) * (std::sin (6.2831853 * 180 * at) + 0.4 * std::sin (6.2831853 * 1900 * at)) / 1.4; } const auto z = dialComp (*p, l, l, { 4, 10, 100, 4 }, fs); if (! z.ok) return { false, "FIVE CLICK MIX tried to set this compressor, but " + juce::String (z.text) + ". So it cannot mix with it. You can still add it to a channel under YOUR PLUGINS and set it yourself." }; found << "Tested: FIVE CLICK MIX can set this compressor. It uses " << juce::String (m->thresholdName); if (! m->ratio.units.empty()) found << ", ratio"; if (! m->attack.units.empty()) found << ", attack"; if (! m->release.units.empty()) found << ", release"; if (! m->output.units.empty()) found << ", output"; }
+    x = d->createXml()->toString (juce::XmlElement::TextFormat().singleLine().withoutHeader()); dirty = true; sendChangeMessage(); return { true, found };
+}
+/** Puts the chosen plug-in into a free slot of a channel, or removes the one from an earlier choice. */
+void Controller::placeChosen (std::shared_ptr<Channel> c, int role)
+{
+    const auto& x = role == replacesEq ? app.eqPlugin : app.compPlugin; const auto want = describe (x); InsertSlot* mine = nullptr; for (auto& i : c->inserts) if (i.role == role && (i.proc || ! i.saved.empty())) { if (! i.placed) return; mine = &i; } // your own choice for this channel wins
+    if (mine) { auto* p = dynamic_cast<host::HostedPlugin*> (mine->proc.get()); if (x.isNotEmpty() && p && p->desc.createIdentifierString() == want.createIdentifierString()) return; if (p) p->closeWindow(); c->takeBack (*mine); *mine = {}; placedAny = true; }
+    if (x.isEmpty()) return; InsertSlot* free = nullptr; for (auto& i : c->inserts) if (! i.proc && i.saved.empty()) { free = &i; break; } const auto name = juce::String::fromUTF8 (c->name.c_str()); if (! free) { lostTwins.add (want.name + " on " + name + ": no free slot"); return; }
+    juce::String err; auto p = host::create (want, session->sampleRate, transport, err); if (! p) { lostTwins.add (want.name + " on " + name + ": " + err); return; } if (auto* t = dynamic_cast<Track*> (c.get()); p->isMono() && ! (t && t->audio && t->audio->channels == 1)) { lostTwins.add (want.name + " on " + name + ": it only works in mono"); return; }
+    *free = {}; free->proc = p; free->role = role; free->placed = true; placedAny = true;
+}
+/** Loads and copies plug-ins one per tick, then runs the step. */
+void Controller::prepareStep (Step s)
+{
+    lostTwins.clear(); placedAny = false; chores.clear(); cancelled = false; auto add = [this] (juce::String t, std::function<void()> f) { chores.push_back ({ std::move (t), std::move (f) }); };
+    if (s == sBuild)
+    {
+        auto place = [&] (std::shared_ptr<Channel> c) { for (int role : { (int) replacesEq, (int) replacesComp }) { if (role == replacesEq && dynamic_cast<Bus*> (c.get())) continue; bool has = false; for (auto& i : c->inserts) has |= i.placed && i.role == role; if (has || (role == replacesEq ? app.eqPlugin : app.compPlugin).isNotEmpty()) add ("Loading " + (mixWithName (role).isEmpty() ? juce::String ("built-in tools") : mixWithName (role)) + " on " + juce::String::fromUTF8 (c->name.c_str()), [this, c, role] { placeChosen (c, role); }); } };
+        session->updateBusUse(); for (auto& t : session->tracks) if (t->audio && t->analysis && ! t->locked) place (t); for (auto k : { BusKind::drums, BusKind::vocals, BusKind::guitars }) if (session->buses[(size_t) k]->used) place (session->buses[(size_t) k]); place (session->master);
+    }
+    for (auto& c : allChannels()) if (std::any_of (c->inserts.begin(), c->inserts.end(), [] (auto& i) { return i.proc != nullptr; }) || s == sBuild) add ("Preparing your plugins", [this, c] { for (auto& i : c->inserts) if (auto* p = dynamic_cast<host::HostedPlugin*> (i.proc.get())) if (const auto e = p->updateTwin(); e.isNotEmpty()) lostTwins.add (p->desc.name + " on " + juce::String::fromUTF8 (c->name.c_str()) + ": " + e); });
+    choreCount = chores.size(); choreShown = 0; afterChores = [this, s] { if (placedAny) { const auto lost = lostTwins; structureChanged(); lostTwins = lost; } prepared = true; runOne (s); prepared = false; }; sendChangeMessage();
+}
+juce::StringArray Controller::updateTwins() { juce::StringArray bad; for (auto& c : allChannels()) for (auto& i : c->inserts) if (auto* p = dynamic_cast<host::HostedPlugin*> (i.proc.get())) if (const auto e = p->updateTwin(); e.isNotEmpty()) bad.add (p->desc.name + " on " + juce::String::fromUTF8 (c->name.c_str()) + ": " + e); return bad; }
 
 // ------------------------------------------------------------------ audio device
 void Controller::audioDeviceAboutToStart (juce::AudioIODevice* d) { devRate = d->getCurrentSampleRate(); const size_t n = 65536; for (auto* v : { &tmpL, &tmpR, &inL, &inR }) v->assign (n, 0.0f); inCount = 0; irL.reset(); irR.reset(); }
@@ -63,7 +136,7 @@ void Controller::setHostState (const juce::String& s) { const juce::ScopedLock l
 juce::String Controller::hostState() { if (juce::MessageManager::existsAndIsCurrentThread() && ! busy() && ! hostStateLoading()) { cachedStamp = stateStamp(); auto t = sessionToText (*session, app, report, {}); const juce::ScopedLock l (stateLock); cachedState = t; return t; } const juce::ScopedLock l (stateLock); return pendingState.isNotEmpty() ? pendingState : cachedState; } // while loading or mixing: the last settled mix
 juce::uint64 Controller::stateStamp() const
 {
-    juce::uint64 h = (juce::uint64) session->tracks.size(); auto m = [&h] (juce::uint64 v) { h = h * 1099511628211ull + v; }; auto c = [&m] (const Channel& x) { m (x.strip.version()); m (x.mix.version()); }; m ((juce::uint64) (juce::pointer_sized_int) session.get());
+    juce::uint64 h = (juce::uint64) session->tracks.size(); auto m = [&h] (juce::uint64 v) { h = h * 1099511628211ull + v; }; auto c = [&m] (const Channel& x) { m (x.strip.version()); m (x.mix.version()); for (auto& i : x.inserts) if (auto* p = dynamic_cast<host::HostedPlugin*> (i.proc.get())) { m ((juce::uint64) (juce::pointer_sized_int) p); m (p->edits.load() * 16ull + (juce::uint64) i.role * 2 + (p->on ? 1u : 0u)); } else m (i.saved.size()); }; m ((juce::uint64) (juce::pointer_sized_int) session.get());
     for (auto& t : session->tracks) { c (*t); m ((juce::uint64) t->id); m ((juce::uint64) t->input); m ((juce::uint64) t->role * 64 + (juce::uint64) t->bus); m ((juce::uint64) (t->priority * 10) + (t->locked ? 1000u : 0u)); m ((juce::uint64) juce::String (t->name).hashCode64()); } for (auto& b : session->buses) c (*b); c (*session->master); c (*session->reverbReturn); c (*session->delayReturn); m (session->reverb.version()); m (session->delay.version()); m (session->limiter.version()); m ((juce::uint64) app.direction); m ((juce::uint64) (app.targetLufs * -10)); m ((juce::uint64) app.stepsDone); m ((juce::uint64) (juce::int64) (app.hostStart * 1000)); return h;
 }
 /** Message thread, 30 Hz: loads a state handed over by the host, matches its sample rate, keeps the saved copy fresh. */
@@ -163,14 +236,16 @@ void Controller::runAllRemaining() { if (busy() || session->tracks.empty()) retu
 void Controller::runOne (Step s)
 {
     if (s == sAnalyse && ! heardNow && hasLive()) { beginListening(); return; } heardNow = false; // connected tracks are heard first, then analysed
-    auto rep = std::make_shared<MixReport> (report); auto p = [this] (double v, const std::string& w) { return report_ (v, juce::String::fromUTF8 (w.c_str())); }; static const char* names[] = { "Import", "Analyze", "Build strips", "Automatic mix", "Finalize" }; const juce::String label = names[s];
+    if (s >= sBuild && ! prepared) { bool any = s == sBuild && (app.eqPlugin.isNotEmpty() || app.compPlugin.isNotEmpty()); for (auto& c : allChannels()) for (auto& i : c->inserts) any |= i.proc != nullptr; if (any) { prepareStep (s); return; } lostTwins.clear(); }
+    auto rep = std::make_shared<MixReport> (report); auto p = [this] (double v, const std::string& w) { return report_ (v, juce::String::fromUTF8 (w.c_str())); }; static const char* names[] = { "Import", "Analyze", "Build strips", "Automatic mix", "Finalize" }; const juce::String label = names[s]; const auto lost = s >= sBuild ? lostTwins : juce::StringArray();
     restorePoint = std::make_shared<MixSnapshot> (MixSnapshot::take (*session, label.toStdString())); const auto before = restorePoint; const auto d = app.direction; const double lufs = app.targetLufs; auto ses = session;
     start (label, { [ses, s, rep, p, d, lufs, this]() -> juce::String { bool ok = true; if (s == sAnalyse) ok = AutoMixer::analyse (*ses, *rep, p); else if (s == sBuild) ok = AutoMixer::buildStrips (*ses, d, *rep, p); else if (s == sMix) ok = AutoMixer::mix (*ses, d, *rep, p); else if (s == sFinalise) ok = AutoMixer::finalise (*ses, d, lufs, *rep, p); if (! ok) cancelled = true; return {}; },
-        [this, s, rep, before] { report = *rep; undo.push (*before); app.stepsDone = juce::jmax (app.stepsDone, (int) s + 1); structureChanged(); } });
+        [this, s, rep, before, lost] { for (auto& n : lost) rep->add ("Your plugins", n.toStdString() + ""); for (auto& c : allChannels()) for (auto& i : c->inserts) if (auto* q = dynamic_cast<host::HostedPlugin*> (i.proc.get())) if (s >= sBuild) q->takeFromTwin(); report = *rep; undo.push (*before); app.stepsDone = juce::jmax (app.stepsDone, (int) s + 1); structureChanged(); } });
 }
 
 void Controller::exportMix (const juce::File& f, ExportSettings e, bool stems)
 {
+    if (const auto lost = updateTwins(); ! lost.isEmpty()) { if (onMessage) onMessage ("Export not started", "Exporting needs a second copy of each of your plugins, and these would not open one:\n" + lost.joinIntoString ("\n") + "\n\nSwitch them off or remove them, or bounce through your DAW instead."); return; }
     auto ses = session; start ("Exporting", { [this, ses, f, e, stems]() -> juce::String { RenderOptions o; o.helpers = helpers(); o.tailSeconds = 2.5; o.stems = stems; o.progress = [this] (double v) { return report_ (v * 0.9, "Rendering the mix"); }; auto r = renderMix (*ses, o); if (r.cancelled) return {}; const auto res = writeAudio (f.withFileExtension (extensionFor (e.format)), r.l, r.r, ses->sampleRate, e); if (res.failed()) return res.getErrorMessage();
             if (stems) { const auto dir = f.getParentDirectory().getChildFile (f.getFileNameWithoutExtension() + " Stems"); dir.createDirectory(); for (size_t b = 0; b < r.busStems.size(); ++b) { const bool bus = b < ses->buses.size(); if (bus && ! ses->buses[b]->used) continue; std::vector<float> l, q; float pk = 0; for (size_t i = 0; i + 1 < r.busStems[b].size(); i += 2) { l.push_back (r.busStems[b][i]); q.push_back (r.busStems[b][i + 1]); pk = juce::jmax (pk, std::abs (l.back()), std::abs (q.back())); } if (pk < 1e-6f) continue; auto es = e; if (pk > 1.0f) es.format = ExportFormat::wav32f; const juce::String nm = bus ? juce::String (busName ((BusKind) b)) : b == ses->buses.size() ? "Reverb" : "Delay"; const auto w = writeAudio (dir.getChildFile (nm + extensionFor (es.format)), l, q, ses->sampleRate, es); if (w.failed()) return w.getErrorMessage(); } }
             const juce::ScopedLock l (textLock); exportInfo = juce::String (r.lufs, 1) + " LUFS, " + juce::String (r.truePeakDb, 1) + " dBTP"; return {}; },

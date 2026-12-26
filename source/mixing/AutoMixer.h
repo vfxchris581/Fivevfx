@@ -31,7 +31,7 @@ void parallelFor (int n, const std::function<void (int)>& fn, int threads = 0);
 
 struct StripMeasure { double activeLufs = -200, peakDb = -200, grP90 = 0; BandArray ltas {}; };
 /** Processes the busiest part of a track through its real strip and measures the result. */
-StripMeasure measureStrip (const AudioData& a, const TrackAnalysis& t, const ParamSet& p);
+StripMeasure measureStrip (const AudioData& a, const TrackAnalysis& t, const ParamSet& p, const InsertRack* inserts = nullptr);
 
 class AutoMixer
 {

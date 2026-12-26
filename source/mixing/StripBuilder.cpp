@@ -30,18 +30,19 @@ const Cp kCp[] = { { Role::kick, 4, 18, 90, 4, 4, false }, { Role::snare, 4, 12,
     { Role::keys, 2, 20, 200, 2, 10, true }, { Role::synth, 2, 25, 200, 1.5f, 10, true }, { Role::strings, 1.8f, 30, 300, 1.5f, 10, true }, { Role::leadVocal, 3.5f, 6, 110, 6, 8, true }, { Role::backingVocal, 4, 5, 110, 6.5f, 8, true } };
 }
 
-StripMeasure measureStrip (const AudioData& a, const TrackAnalysis& t, const ParamSet& p)
+StripMeasure measureStrip (const AudioData& a, const TrackAnalysis& t, const ParamSet& p, const InsertRack* rack)
 {
     ScopedNoDenormals nd; StripMeasure m; const double fs = a.sampleRate; const int64_t s0 = t.bestStart, len = std::min<int64_t> (t.bestLength > 0 ? t.bestLength : a.length, a.length - s0); if (len < 2048) return m;
-    ChannelStrip st; st.prepare (fs, a.channels); st.snap (p); const int lat = st.latency(); StripMeters mt; std::vector<float> o[2]; for (int c = 0; c < a.channels; ++c) o[c].reserve ((size_t) len); double l[256], r[256]; std::vector<std::pair<double, double>> lv; double top = 0;
+    ChannelStrip st; st.prepare (fs, a.channels); st.snap (p); int lat = st.latency(); std::vector<std::shared_ptr<InsertProcessor>> ins; if (rack) for (auto& i : *rack) if (i.proc) if (auto q = i.proc->offlineTwin()) { if (std::abs (q->rate() - fs) > 0.5) q->prepare (fs, 256); q->reset(); lat += q->latency(); ins.push_back (q); } const int outs = ins.empty() ? a.channels : 2; // your plug-ins are part of what is measured
+    StripMeters mt; std::vector<float> o[2]; for (int c = 0; c < outs; ++c) o[c].reserve ((size_t) len); double l[256], r[256]; std::vector<std::pair<double, double>> lv; double top = 0;
     for (int64_t i = 0; i < len + lat; i += 256)
     {
         const int n = (int) std::min<int64_t> (256, len + lat - i); double pk = 0; for (int k = 0; k < n; ++k) { const int64_t q = s0 + i + k; const bool in = q < s0 + len; l[k] = in ? a.ch[0][q] : 0; r[k] = in && a.channels > 1 ? a.ch[1][q] : 0; pk = std::max (pk, std::abs (l[k])); }
-        st.process (l, r, n, nullptr, nullptr, p, &mt); lv.push_back ({ pk, mt.compGr.load() }); top = std::max (top, pk); for (int k = 0; k < n; ++k) if (i + k >= lat) { o[0].push_back ((float) l[k]); if (a.channels > 1) o[1].push_back ((float) r[k]); }
+        st.process (l, r, n, nullptr, nullptr, p, &mt); lv.push_back ({ pk, mt.compGr.load() }); if (! ins.empty()) { if (a.channels == 1) std::copy (l, l + n, r); for (auto& q : ins) q->process (l, r, n, s0 + i, true); } top = std::max (top, pk); for (int k = 0; k < n; ++k) if (i + k >= lat) { o[0].push_back ((float) l[k]); if (outs > 1) o[1].push_back ((float) r[k]); }
     }
     std::vector<double> gr; for (auto& q : lv) if (q.first > 0.12 * top) gr.push_back (q.second); // judge the playing, not the pauses
     if (! gr.empty()) { const size_t k = (size_t) (0.9 * (double) (gr.size() - 1)); std::nth_element (gr.begin(), gr.begin() + (std::ptrdiff_t) k, gr.end()); m.grP90 = gr[k]; }
-    const auto an = analyseTrack (*AudioData::fromBuffers (std::move (o[0]), std::move (o[1]), fs)); if (an.silent) return m; m.activeLufs = an.activeLufs; m.peakDb = an.peakDb; m.ltas = an.ltas; return m;
+    const auto an = analyseTrack (*AudioData::fromBuffers (std::move (o[0]), std::move (o[1]), fs)); if (an.silent) return m; m.activeLufs = an.activeLufs - (outs > a.channels ? 3.0103 : 0.0); m.peakDb = an.peakDb; m.ltas = an.ltas; return m;
 }
 
 void AutoMixer::buildStrip (ParamSet& p, const AudioData& a, const TrackAnalysis& t, Role role, Direction dir, std::vector<std::string>& why)
